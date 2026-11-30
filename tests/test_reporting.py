@@ -1,0 +1,607 @@
+"""Quarterly reporting (ADR-019): validation, scoped access, the workflow and the audit log."""
+
+import shutil
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+import duckdb
+import pytest
+from fastapi.testclient import TestClient
+
+from ihub.api.app import create_app
+from ihub.auth.errors import (
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+    PermissionDeniedError,
+)
+from ihub.auth.models import Principal
+from ihub.auth.rbac import ROLE_PERMISSIONS, Permission, Role
+from ihub.reporting import payloads
+from ihub.reporting.factory import build_reporting_service, mart_units
+from ihub.reporting.models import (
+    Assignment,
+    EntryKind,
+    EntryStatus,
+    Period,
+    PeriodStatus,
+    Unit,
+    UnitRole,
+)
+from ihub.reporting.service import DuplicateActivityError, ReportingService
+from ihub.reporting.sqlite_store import SqliteReportingStore
+from ihub.settings import Settings
+from tests.auth_helpers import ADMIN, STAFF, make_harness
+
+SCHOOL = Unit("unza/nas", "School of Natural and Applied Sciences", "school", "unza/nas")
+CHEM = Unit("unza/nas/chemistry", "Pure and Applied Chemistry", "department", "unza/nas")
+PHYS = Unit("unza/nas/physics", "Pure and Applied Physics", "department", "unza/nas")
+Q4 = Period(2026, 4)
+PAPER = {
+    "title": "Antioxidant activity of Cucurbita moschata",
+    "publication_type": "journal_article",
+    "year": 2026,
+    "doi": "https://doi.org/10.1371/journal.pone.0352400",
+}
+
+
+def person(name: str, role: Role = Role.MEMBER) -> Principal:
+    return Principal(user_id=name, email=f"{name}@unza.ac.zm", role=role)
+
+
+@dataclass
+class World:
+    service: ReportingService
+    store: SqliteReportingStore
+    path: Path
+    admin = person("admin", Role.ADMIN)
+    author = person("author")
+    coauthor = person("coauthor")
+    head = person("head", Role.UNIT_HEAD)
+    other_head = person("other-head", Role.UNIT_HEAD)
+    physicist = person("physicist")
+    dean = person("dean")
+    executive = person("executive", Role.EXECUTIVE)
+    outsider = person("outsider")
+
+    def create(self, who=None, data=None, department=CHEM, kind=EntryKind.PUBLICATION):
+        return self.service.create(
+            who or self.author,
+            period=Q4,
+            department_id=department.unit_id,
+            kind=kind,
+            data=data or PAPER,
+        )
+
+    def submitted(self, **kwargs):
+        entry = self.create(**kwargs)
+        who = kwargs.get("who") or self.author
+        return self.service.submit(who, entry.entry_id, version=entry.version)
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    path = tmp_path / "reporting.sqlite"
+    store = SqliteReportingStore(path)
+    service = ReportingService(store, lambda: [SCHOOL, CHEM, PHYS], lambda _: True)
+    w = World(service, store, path)
+    for who, unit, role in (
+        (w.author, CHEM, UnitRole.CONTRIBUTOR),
+        (w.coauthor, CHEM, UnitRole.CONTRIBUTOR),
+        (w.head, CHEM, UnitRole.HEAD),
+        (w.other_head, PHYS, UnitRole.HEAD),
+        (w.physicist, PHYS, UnitRole.CONTRIBUTOR),
+        (w.dean, SCHOOL, UnitRole.DEAN),
+    ):
+        service.assign(w.admin, Assignment(who.user_id, unit.unit_id, role))
+    return w
+
+
+# --- validation --------------------------------------------------
+
+
+def test_a_publication_is_cleaned_and_its_doi_normalised() -> None:
+    parsed = payloads.parse(EntryKind.PUBLICATION, {**PAPER, "title": "  A \x00title\x07 "})
+    assert parsed.title == "A title"
+    assert parsed.doi == "10.1371/journal.pone.0352400"
+    assert payloads.dedupe_key(parsed) == "doi:10.1371/journal.pone.0352400"
+
+
+@pytest.mark.parametrize(
+    ("kind", "data"),
+    [
+        (EntryKind.PUBLICATION, {**PAPER, "title": "   "}),
+        (EntryKind.PUBLICATION, {**PAPER, "doi": "not-a-doi"}),
+        (EntryKind.PUBLICATION, {**PAPER, "url": "javascript:alert(1)"}),
+        (EntryKind.PUBLICATION, {**PAPER, "publication_type": "poem"}),
+        (EntryKind.PUBLICATION, {**PAPER, "department_id": "unza/nas/physics"}),  # unknown field
+        (
+            EntryKind.GRANT,
+            {
+                "title": "T",
+                "funder": "F",
+                "outcome": "awarded",
+                "amount": {"currency": "JPY", "amount_minor": 1},
+            },
+        ),
+        (
+            EntryKind.GRANT,
+            {
+                "title": "T",
+                "funder": "F",
+                "outcome": "awarded",
+                "amount": {"currency": "ZMW", "amount_minor": 10.5},
+            },
+        ),
+        (
+            EntryKind.GRANT,
+            {
+                "title": "T",
+                "funder": "F",
+                "outcome": "awarded",
+                "amount": {"currency": "ZMW", "amount_minor": -1},
+            },
+        ),
+        (
+            EntryKind.CONFERENCE,
+            {
+                "title": "T",
+                "scope": "local",
+                "role": "attended",
+                "start_date": "2026-11-05",
+                "end_date": "2026-11-01",
+            },
+        ),
+        (
+            EntryKind.PROJECT,
+            {
+                "title": "T",
+                "funding": "self_generated",
+                "status": "ongoing",
+                "principal_investigator": "P",
+                "total_value": {"currency": "USD", "amount_minor": 100},
+                "school_allocation": {"currency": "USD", "amount_minor": 200},
+            },
+        ),
+        (EntryKind.PLAN, {"description": ""}),
+    ],
+)
+def test_bad_input_is_refused(world: World, kind: EntryKind, data: dict) -> None:
+    with pytest.raises(InvalidRequestError):
+        world.create(kind=kind, data=data)
+
+
+def test_money_keeps_its_currency_in_minor_units(world: World) -> None:
+    grant = world.create(
+        kind=EntryKind.GRANT,
+        data={
+            "title": "MMV grant",
+            "funder": "MMV",
+            "outcome": "awarded",
+            "amount": {"currency": "USD", "amount_minor": 2_500_000},
+        },
+    )
+    assert grant.data["amount"] == {"currency": "USD", "amount_minor": 2_500_000}
+
+
+# --- who may create and see --------------------------------------------------
+
+
+def test_people_report_only_for_their_own_department(world: World) -> None:
+    with pytest.raises(PermissionDeniedError):
+        world.create(who=world.author, department=PHYS)
+    with pytest.raises(PermissionDeniedError):
+        world.create(who=world.outsider)
+    with pytest.raises(PermissionDeniedError):
+        world.create(who=world.dean)  # a dean reviews; they do not report for a department
+
+
+def test_a_draft_is_private_to_its_author(world: World) -> None:
+    draft = world.create()
+    assert world.service.entry(world.author, draft.entry_id) == draft
+    for who in (
+        world.coauthor,
+        world.head,
+        world.dean,
+        world.executive,
+        world.admin,
+        world.other_head,
+        world.outsider,
+    ):
+        with pytest.raises(NotFoundError):  # missing, not forbidden: ids cannot be probed
+            world.service.entry(who, draft.entry_id)
+        assert world.service.entries(who) == []
+
+
+def test_a_submitted_record_is_visible_to_those_who_review_it_only(world: World) -> None:
+    entry = world.submitted()
+    for who in (world.author, world.head, world.dean, world.executive, world.admin):
+        assert [e.entry_id for e in world.service.entries(who)] == [entry.entry_id], who.user_id
+    for who in (world.coauthor, world.other_head, world.physicist, world.outsider):
+        assert world.service.entries(who) == [], who.user_id
+        with pytest.raises(NotFoundError):
+            world.service.entry(who, entry.entry_id)
+
+
+def test_filters_never_widen_what_a_person_can_see(world: World) -> None:
+    world.submitted()
+    assert world.service.entries(world.other_head, department_id=CHEM.unit_id) == []
+    assert world.service.entries(world.head, mine=True) == []
+    assert len(world.service.entries(world.head, period=Q4, status=EntryStatus.SUBMITTED)) == 1
+    assert world.service.entries(world.head, period=Period(2026, 3)) == []
+
+
+# --- changing --------------------------------------------------
+
+
+def test_only_the_author_changes_a_draft_or_returned_record(world: World) -> None:
+    entry = world.submitted()
+    with pytest.raises(ConflictError):  # submitted: frozen until reviewed
+        world.service.update(world.author, entry.entry_id, version=entry.version, data=PAPER)
+    with pytest.raises(PermissionDeniedError):
+        world.service.update(world.head, entry.entry_id, version=entry.version, data=PAPER)
+    with pytest.raises(NotFoundError):
+        world.service.delete(world.other_head, entry.entry_id, version=entry.version)
+
+
+def test_a_stale_version_is_refused(world: World) -> None:
+    draft = world.create()
+    world.service.update(world.author, draft.entry_id, version=1, data={**PAPER, "year": 2025})
+    with pytest.raises(ConflictError, match="changed since"):
+        world.service.update(world.author, draft.entry_id, version=1, data=PAPER)
+
+
+def test_someone_who_left_the_department_cannot_edit_what_they_entered(world: World) -> None:
+    draft = world.create()
+    world.service.unassign(
+        world.admin, Assignment(world.author.user_id, CHEM.unit_id, UnitRole.CONTRIBUTOR)
+    )
+    with pytest.raises(PermissionDeniedError):
+        world.service.submit(world.author, draft.entry_id, version=draft.version)
+
+
+def test_only_a_draft_can_be_deleted(world: World) -> None:
+    draft = world.create()
+    world.service.delete(world.author, draft.entry_id, version=1)
+    with pytest.raises(NotFoundError):
+        world.service.entry(world.author, draft.entry_id)
+
+
+# --- review --------------------------------------------------
+
+
+def test_return_with_a_note_then_resubmit_and_approve(world: World) -> None:
+    entry = world.submitted()
+    with pytest.raises(InvalidRequestError, match="what needs to change"):
+        world.service.review(world.head, entry.entry_id, version=entry.version, approve=False)
+    back = world.service.review(
+        world.head, entry.entry_id, version=entry.version, approve=False, note="Add the DOI"
+    )
+    assert back.status is EntryStatus.RETURNED and back.review_note == "Add the DOI"
+    fixed = world.service.update(world.author, back.entry_id, version=back.version, data=PAPER)
+    again = world.service.submit(world.author, fixed.entry_id, version=fixed.version)
+    assert again.review_note is None
+    done = world.service.review(world.dean, again.entry_id, version=again.version, approve=True)
+    assert done.status is EntryStatus.APPROVED and done.reviewed_by == "dean"
+
+
+def test_who_may_review(world: World) -> None:
+    entry = world.submitted()
+    with pytest.raises(PermissionDeniedError):  # sees everything, reviews nothing
+        world.service.review(world.executive, entry.entry_id, version=2, approve=True)
+    with pytest.raises(NotFoundError):
+        world.service.review(world.other_head, entry.entry_id, version=2, approve=True)
+    with pytest.raises(PermissionDeniedError):
+        world.service.review(world.author, entry.entry_id, version=2, approve=True)
+
+
+def test_nobody_reviews_their_own_record(world: World) -> None:
+    own = world.submitted(who=world.head)
+    with pytest.raises(PermissionDeniedError, match="Someone else"):
+        world.service.review(world.head, own.entry_id, version=own.version, approve=True)
+    approved = world.service.review(world.dean, own.entry_id, version=own.version, approve=True)
+    assert approved.status is EntryStatus.APPROVED
+
+
+# --- duplicates --------------------------------------------------
+
+
+def test_a_colleague_cannot_enter_the_same_paper_twice_but_can_join_it(world: World) -> None:
+    first = world.create()
+    retyped = {
+        **PAPER,
+        "title": "ANTIOXIDANT activity - of cucurbita moschata.",
+        "doi": "10.1371/JOURNAL.PONE.0352400",
+    }
+    with pytest.raises(DuplicateActivityError) as caught:
+        world.create(who=world.coauthor, data=retyped)
+    assert caught.value.existing_id == first.entry_id
+    joined = world.service.join(world.coauthor, first.entry_id)
+    assert joined.contributors == {"coauthor"}
+    assert [e.entry_id for e in world.service.entries(world.coauthor)] == [first.entry_id]
+    with pytest.raises(PermissionDeniedError):  # joining does not give editing rights
+        world.service.update(world.coauthor, first.entry_id, version=1, data=PAPER)
+
+
+def test_titles_identify_a_paper_without_a_doi(world: World) -> None:
+    untagged = {key: value for key, value in PAPER.items() if key != "doi"}
+    world.create(data=untagged)
+    with pytest.raises(DuplicateActivityError):
+        world.create(who=world.coauthor, data={**untagged, "title": PAPER["title"].upper() + "!"})
+
+
+def test_the_same_paper_in_another_department_or_quarter_is_not_blocked(world: World) -> None:
+    world.create()
+    world.create(who=world.physicist, department=PHYS)  # and nothing about Chemistry leaks
+    world.service.create(
+        world.author,
+        period=Period(2027, 1),
+        department_id=CHEM.unit_id,
+        kind=EntryKind.PUBLICATION,
+        data=PAPER,
+    )
+
+
+def test_joining_is_limited_to_the_department(world: World) -> None:
+    first = world.create()
+    for who in (world.physicist, world.outsider, world.dean):
+        with pytest.raises(NotFoundError):
+            world.service.join(who, first.entry_id)
+
+
+def test_editing_into_a_duplicate_is_refused(world: World) -> None:
+    world.create()
+    other = world.create(data={**PAPER, "doi": "10.1000/other", "title": "Another"})
+    with pytest.raises(DuplicateActivityError):
+        world.service.update(world.author, other.entry_id, version=1, data=PAPER)
+
+
+def test_the_database_itself_refuses_a_duplicate(world: World) -> None:
+    """Even if two requests pass the check together, the unique index stops the second."""
+    first = world.create()
+    with sqlite3.connect(world.path) as con, pytest.raises(sqlite3.IntegrityError):
+        con.execute(
+            "INSERT INTO entries SELECT 'copy', year, quarter, school_id, department_id, kind, "
+            "status, author_id, data, dedupe_key, version, created_at, updated_at, "
+            "submitted_at, reviewed_at, reviewed_by, review_note FROM entries "
+            "WHERE entry_id = ?",
+            (first.entry_id,),
+        )
+
+
+# --- locking --------------------------------------------------
+
+
+def test_a_locked_quarter_cannot_change(world: World) -> None:
+    draft = world.create()
+    waiting = world.submitted(who=world.coauthor, data={**PAPER, "doi": "10.1000/two"})
+    for who in (world.head, world.executive, world.author):
+        with pytest.raises(PermissionDeniedError):
+            world.service.set_period_status(who, Q4, SCHOOL.unit_id, PeriodStatus.LOCKED)
+    world.service.set_period_status(world.dean, Q4, SCHOOL.unit_id, PeriodStatus.LOCKED)
+    for change in (
+        lambda: world.create(data={**PAPER, "doi": "10.1000/three"}),
+        lambda: world.service.submit(world.author, draft.entry_id, version=1),
+        lambda: world.service.update(world.author, draft.entry_id, version=1, data=PAPER),
+        lambda: world.service.delete(world.author, draft.entry_id, version=1),
+        lambda: world.service.review(world.head, waiting.entry_id, version=2, approve=True),
+        lambda: world.service.join(world.coauthor, draft.entry_id),
+    ):
+        with pytest.raises(ConflictError, match="locked"):
+            change()
+    world.service.set_period_status(world.admin, Q4, SCHOOL.unit_id, PeriodStatus.OPEN)
+    world.service.submit(world.author, draft.entry_id, version=1)
+
+
+# --- administration and audit --------------------------------------------------
+
+
+def test_only_an_administrator_assigns_roles_to_the_right_kind_of_unit(world: World) -> None:
+    wanted = Assignment("someone", CHEM.unit_id, UnitRole.CONTRIBUTOR)
+    for who in (world.head, world.dean, world.executive):
+        with pytest.raises(PermissionDeniedError):
+            world.service.assign(who, wanted)
+    with pytest.raises(InvalidRequestError):
+        world.service.assign(world.admin, Assignment("x", SCHOOL.unit_id, UnitRole.HEAD))
+    with pytest.raises(InvalidRequestError):
+        world.service.assign(world.admin, Assignment("x", CHEM.unit_id, UnitRole.DEAN))
+    with pytest.raises(InvalidRequestError):
+        world.service.assign(world.admin, Assignment("x", "unza/law", UnitRole.CONTRIBUTOR))
+
+
+def test_an_unknown_user_cannot_be_assigned(tmp_path: Path) -> None:
+    store = SqliteReportingStore(tmp_path / "r.sqlite")
+    service = ReportingService(store, lambda: [SCHOOL, CHEM], lambda _: False)
+    with pytest.raises(NotFoundError):
+        service.assign(
+            person("admin", Role.ADMIN), Assignment("ghost", CHEM.unit_id, UnitRole.HEAD)
+        )
+
+
+def test_every_change_is_audited_with_before_and_after(world: World) -> None:
+    entry = world.submitted()
+    world.service.review(world.head, entry.entry_id, version=2, approve=True)
+    events = world.service.audit(world.admin, entry.entry_id)
+    assert [e.action for e in events] == ["APPROVE", "SUBMIT", "CREATE"]
+    approve = events[0]
+    assert (approve.actor_id, approve.before["status"], approve.after["status"]) == (
+        "head",
+        "submitted",
+        "approved",
+    )
+    with pytest.raises(PermissionDeniedError):
+        world.service.audit(world.head)
+
+
+def test_the_audit_log_cannot_be_rewritten(world: World) -> None:
+    world.create()
+    for statement in ("UPDATE audit_log SET actor_id = 'x'", "DELETE FROM audit_log"):
+        with sqlite3.connect(world.path) as con, pytest.raises(sqlite3.DatabaseError):
+            con.execute(statement)
+
+
+def test_a_refused_change_leaves_no_audit_record(world: World) -> None:
+    draft = world.create()
+    before = len(world.service.audit(world.admin))
+    with pytest.raises(ConflictError):
+        world.service.update(world.author, draft.entry_id, version=9, data=PAPER)
+    assert len(world.service.audit(world.admin)) == before
+
+
+def test_records_survive_reopening_the_store(world: World) -> None:
+    entry = world.submitted()
+    reopened = SqliteReportingStore(world.path)
+    assert reopened.get_entry(entry.entry_id) == entry
+
+
+def test_the_new_permissions_go_to_the_right_roles() -> None:
+    holders = lambda p: {role for role, granted in ROLE_PERMISSIONS.items() if p in granted}  # noqa: E731
+    assert holders(Permission.REPORTING_MANAGE) == {Role.ADMIN}
+    assert holders(Permission.REPORTING_OVERVIEW) == {Role.ADMIN, Role.EXECUTIVE}
+
+
+# --- units and switching on --------------------------------------------------
+
+
+@pytest.fixture
+def units_db(insights_db: Path, tmp_path: Path) -> Path:
+    copy = tmp_path / "units.duckdb"
+    shutil.copy(insights_db, copy)
+    with duckdb.connect(str(copy)) as con:
+        con.execute(
+            "INSERT INTO marts.dim_org VALUES ('s1','unza/med','School of Medicine','unza_unit',"
+            "'school',NULL,'School of Medicine','ZM',NULL)"
+        )
+    return copy
+
+
+def test_units_come_from_the_research_mart(units_db: Path) -> None:
+    units = mart_units(lambda: units_db, "School of Medicine")()
+    assert [(u.kind, u.name) for u in units] == [
+        ("school", "School of Medicine"),
+        ("department", "Department of Public Health"),
+    ]
+    assert {u.school_id for u in units} == {"unza/med"}
+    assert mart_units(lambda: units_db, "School of Nothing")() == []
+
+
+def test_reporting_is_off_unless_switched_on(insights_db: Path, tmp_path: Path) -> None:
+    off = Settings(_env_file=None)
+    assert off.ihub_reporting_enabled is False
+    assert build_reporting_service(off, lambda: insights_db, lambda: None) is None
+    on = Settings(
+        _env_file=None, ihub_reporting_enabled=True, ihub_reporting_db_path=tmp_path / "x.sqlite"
+    )
+    assert build_reporting_service(on, lambda: insights_db, lambda: None) is not None
+
+
+# --- the API -------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def api(insights_db: Path, tmp_path: Path):
+    h = make_harness(tmp_path)
+    admin_token = h.sign_in_by_email(ADMIN).access_token
+    staff_token = h.sign_in_by_email(STAFF).access_token
+    service = ReportingService(
+        SqliteReportingStore(tmp_path / "api.sqlite"), lambda: [SCHOOL, CHEM, PHYS], lambda _: True
+    )
+    app = create_app(
+        lambda: insights_db,
+        auth_service=lambda: h.service,
+        require_sign_in=True,
+        reporting_service=lambda: service,
+    )
+
+    def client(token: str | None = None) -> TestClient:
+        c = TestClient(app)
+        if token:
+            c.headers["Authorization"] = f"Bearer {token}"
+        return c
+
+    staff_id = h.service.principal(staff_token).user_id
+    return client(), client(admin_token), client(staff_token), staff_id
+
+
+def test_the_api_needs_a_signed_in_user(api) -> None:
+    anonymous, *_ = api
+    for method, path in (
+        ("get", "/api/reporting/me"),
+        ("get", "/api/reporting/entries"),
+        ("post", "/api/reporting/entries"),
+        ("get", "/api/reporting/audit"),
+    ):
+        assert getattr(anonymous, method)(path).status_code == 401, path
+
+
+def test_sign_in_is_required_even_where_research_pages_are_open(insights_db: Path) -> None:
+    open_app = TestClient(create_app(lambda: insights_db, require_sign_in=False))
+    assert open_app.get("/api/reporting/entries").status_code in (401, 503)
+
+
+def test_a_switched_off_deployment_says_so(insights_db: Path, tmp_path: Path) -> None:
+    h = make_harness(tmp_path)
+    client = TestClient(
+        create_app(
+            lambda: insights_db,
+            auth_service=lambda: h.service,
+            require_sign_in=True,
+            reporting_service=lambda: None,
+        )
+    )
+    client.headers["Authorization"] = f"Bearer {h.sign_in_by_email(ADMIN).access_token}"
+    response = client.get("/api/reporting/me")
+    assert response.status_code == 503 and "not switched on" in response.json()["detail"]
+
+
+def test_the_workflow_over_the_api(api) -> None:
+    _, admin, staff, staff_id = api
+    body = {
+        "year": 2026,
+        "quarter": 4,
+        "department_id": CHEM.unit_id,
+        "kind": "publication",
+        "data": PAPER,
+    }
+    assert staff.post("/api/reporting/entries", json=body).status_code == 403  # no assignment
+    grant = {"user_id": staff_id, "unit_id": CHEM.unit_id, "role": "contributor"}
+    assert staff.post("/api/reporting/assignments", json=grant).status_code == 403
+    assert admin.post("/api/reporting/assignments", json=grant).status_code == 204
+    me = staff.get("/api/reporting/me").json()
+    assert me["assignments"] == [{"unit_id": CHEM.unit_id, "role": "contributor"}]
+
+    created = staff.post("/api/reporting/entries", json=body)
+    assert created.status_code == 201
+    entry = created.json()
+    assert entry["mine"] is True and "author_id" not in entry
+    again = staff.post("/api/reporting/entries", json=body)
+    assert again.status_code == 409 and again.json()["existing_entry_id"] == entry["entry_id"]
+
+    path = f"/api/reporting/entries/{entry['entry_id']}"
+    assert admin.get(path).status_code == 404  # still a private draft
+    sent = staff.post(f"{path}/submit", json={"version": 1})
+    assert sent.json()["status"] == "submitted"
+    assert admin.get(path).status_code == 200
+    assert staff.delete(path, params={"version": 2}).status_code == 409
+
+
+def test_the_api_refuses_identity_and_unknown_fields_in_a_request(api) -> None:
+    _, admin, staff, staff_id = api
+    admin.post(
+        "/api/reporting/assignments",
+        json={"user_id": staff_id, "unit_id": CHEM.unit_id, "role": "contributor"},
+    )
+    body = {
+        "year": 2026,
+        "quarter": 4,
+        "department_id": CHEM.unit_id,
+        "kind": "publication",
+        "data": PAPER,
+        "author_id": "someone-else",
+    }
+    assert staff.post("/api/reporting/entries", json=body).status_code == 422
+    body.pop("author_id")
+    body["quarter"] = 5
+    assert staff.post("/api/reporting/entries", json=body).status_code == 422
+    assert staff.get("/api/reporting/entries", params={"year": 2026}).status_code == 400

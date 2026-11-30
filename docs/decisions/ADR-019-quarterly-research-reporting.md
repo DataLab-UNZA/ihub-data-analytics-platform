@@ -1,0 +1,37 @@
+# ADR-019: Quarterly research reporting entered by staff, approved by departments
+
+- **Status:** Proposed
+- **Date:** November 30, 2026
+- **Decided by:** Joshua Mvula (storage, pilot and workflow), with Lighton Phiri's approval of the scope as reported by Joshua Mvula; for review by the team
+
+## Context
+
+Schools compile a quarterly research report by hand from departmental Word and PowerPoint files. Sample files for one school show the cost: reporting periods and totals disagree within and between files, and the same paper is listed more than once. Yet most listed publications are already in the research data (22 of 28 checked against the 30 November release).
+
+`CLAUDE.md` leaves grants and patents out of iteration 1 and requires a recorded decision before storing sensitive data. Reporting needs data that people write, which the research database cannot hold: it is rebuilt weekly and published.
+
+## Decision
+
+1. **Scope.** Quarterly reporting is added to iteration 1: publications, projects, grants, conferences, collaborations, innovations, community outreach and next-quarter plans. Staffing levels and laboratory equipment follow in a later change. This changes the iteration 1 exclusion of grants and patents, for reporting only. The pilot is the School of Natural and Applied Sciences.
+2. **Staff enter, departments approve.** Nothing is read from uploaded documents: the existing files are too inconsistent to parse reliably. A record moves from draft to submitted, then approved, or returned with a note. The school's dean locks a quarter.
+3. **Roles are per unit.** An administrator assigns people as contributor or head of a department, or dean of a school (`ihub.reporting`). The person is taken from the verified token, never from a request. Authors change only their own drafts and returned records; nobody approves their own; drafts are private; a record a person may not see is reported as missing. Two permissions are added: `reporting:overview` (executive, admin: read submitted records everywhere) and `reporting:manage` (admin: assignments, locking, audit log).
+4. **One activity, one record.** A publication (by DOI, else title), project (title), grant (title and funder) or conference (title and date) can appear once per department and quarter, enforced by a unique index. A colleague joins the existing record instead. The same activity in two departments is two records, so one department's entry never reveals another's; school totals will count it once.
+5. **Money** keeps its original currency as whole minor units. Conversion to one currency is a later, separate decision.
+6. **Every change is audited** (actor, action, values before and after), in the same transaction as the change. The audit table refuses updates and deletes.
+7. **Storage: SQLite behind an interface, for now.** The service depends on `ReportingStore`; `SqliteReportingStore` is for development and demonstrations. **PostgreSQL replaces it in the next iteration, before any real submission is collected.** The module is off unless `IHUB_REPORTING_ENABLED=true`, and must stay off on Cloud Run, whose disk is temporary (see [ADR-018](ADR-018-local-account-store.md)).
+8. **Reporting data is private.** It never goes into `ihub.duckdb`, a release asset, the repository or a log.
+
+## Consequences
+
+- The weekly pipeline, the research database and existing screens are unchanged.
+- Q4 2026 is still reported the existing way; iHub demonstrates the new way.
+- Moving to PostgreSQL means one new store class, a schema migration and running the same tests against it.
+- Not yet built: staff screens, publication suggestions from the research data, staffing and equipment, dashboard, document export, and rate limiting on changes (to be added with the screens).
+- Before real data: PostgreSQL, backups, and UNZA's confirmation under the Data Protection Act, 2021 ([ADR-009](ADR-009-user-store-and-staff-data.md)).
+
+## Alternatives considered
+
+- **Upload and parse departmental documents.** Rejected: layouts, periods and totals differ between files.
+- **PostgreSQL now.** Deferred: it arrives with the next iteration's other data areas; collecting real data waits for it.
+- **SQLite replicated to cloud storage.** Rejected: extra set-up that would be discarded within one iteration.
+- **Global roles only.** Rejected: a head must be limited to their own department.

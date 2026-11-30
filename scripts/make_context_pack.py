@@ -49,6 +49,8 @@ BRIEF_PACKAGES: dict[str, dict[str, tuple[str, ...] | None]] = {
     "mail": {"transport.py": ("MailTransport",), "registry.py": ("register_transport",)},
     # Saved charts and dashboards: the rules live in the service (see its docstring).
     "workspace": {"service.py": (), "api.py": ()},
+    # Quarterly reporting (ADR-019): the rules live in the service (see its docstring).
+    "reporting": {"service.py": (), "api.py": (), "store.py": ()},
     # Name matching against the private staff roster (ADR-012): callers use school_credit.
     "staff": {
         "attribution.py": ("school_credit",),

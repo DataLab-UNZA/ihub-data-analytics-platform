@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     ihub_allow_ephemeral_auth: bool = False
     # Saved charts and dashboards (ihub.workspace)
     ihub_workspace_db_path: Path = Path("data/workspace.sqlite")
+    # Quarterly research reporting (ihub.reporting, ADR-019): off unless switched on,
+    # because its SQLite file is lost wherever the disk is temporary.
+    ihub_reporting_enabled: bool = False
+    ihub_reporting_db_path: Path = Path("data/reporting.sqlite")
+    ihub_reporting_school: str = "School of Natural and Applied Sciences"
     ihub_google_client_id: str | None = None
     ihub_google_client_secret: SecretStr | None = None
     # Outgoing mail (ihub.mail): smtp, console, or a registered transport
