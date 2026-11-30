@@ -10,6 +10,7 @@ from ihub.mart import org_units
 from ihub.reporting.models import Unit
 from ihub.reporting.service import ReportingService, UnitDirectory
 from ihub.reporting.sqlite_store import SqliteReportingStore
+from ihub.reporting.suggestions import mart_publication_finder
 from ihub.settings import Settings
 
 
@@ -35,11 +36,14 @@ def build_reporting_service(
     if not settings.ihub_reporting_enabled:
         return None
 
-    def user_exists(user_id: str) -> bool:
-        return any(user.user_id == user_id for user in auth_service().list_users())
+    def name_of(user_id: str) -> str | None:
+        user = auth_service().find_user(user_id)
+        return (user.name or user.email) if user else None
 
     return ReportingService(
         SqliteReportingStore(settings.ihub_reporting_db_path),
         mart_units(database_path, settings.ihub_reporting_school),
-        user_exists,
+        lambda user_id: auth_service().find_user(user_id) is not None,
+        name_of=name_of,
+        find_publications=mart_publication_finder(database_path),
     )

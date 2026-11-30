@@ -26,7 +26,10 @@ Schools compile a quarterly research report by hand from departmental Word and P
 - The weekly pipeline, the research database and existing screens are unchanged.
 - Q4 2026 is still reported the existing way; iHub demonstrates the new way.
 - Moving to PostgreSQL means one new store class, a schema migration and running the same tests against it.
-- Not yet built: staff screens, publication suggestions from the research data, staffing and equipment, dashboard, document export, and rate limiting on changes (to be added with the screens).
+- Staff screens suggest publications of the reporting year whose UNZA author name matches the signed-in person's profile name, or that match a title or DOI search. A name is not proof of identity, so the person chooses what to add, and confirms the quarter (the research data records only the year).
+- Each person is limited to 60 changes a minute, counted in memory, which suits the single instance.
+- Reviewers and administrators see the name of the person who entered a record; user ids are not sent with records.
+- Not yet built: staffing and equipment, dashboard and document export.
 - Before real data: PostgreSQL, backups, and UNZA's confirmation under the Data Protection Act, 2021 ([ADR-009](ADR-009-user-store-and-staff-data.md)).
 
 ## Alternatives considered

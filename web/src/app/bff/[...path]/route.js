@@ -2,12 +2,13 @@ import { apiForward } from '@/lib/api';
 import { forbiddenOrigin, sameOrigin } from '@/lib/session';
 
 /**
- * Backend-for-frontend proxy for interactive screens (Explore, charts, dashboards).
+ * Backend-for-frontend proxy for interactive screens (Explore, charts, dashboards,
+ * quarterly reporting).
  * Browser components call /bff/<path>; this forwards to /api/<path> with the user's token
  * from its httpOnly cookie. Only these API areas are reachable, and writes must come from
  * our own pages (Origin check). The API applies RBAC to every call.
  */
-const ALLOWED = new Set(['explore', 'charts', 'dashboards']);
+const ALLOWED = new Set(['explore', 'charts', 'dashboards', 'reporting']);
 
 async function forward(request, { params }) {
   const { path } = await params;

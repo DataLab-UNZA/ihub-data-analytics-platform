@@ -112,6 +112,18 @@ uv run python -m ihub.ingest
 cd transform && uv run dbt build --profiles-dir . && cd ..
 ```
 
+### Trying quarterly reporting
+
+[Quarterly reporting](docs/decisions/ADR-019-quarterly-research-reporting.md) is switched off unless configured. One command starts it on your computer with demo staff, head and administrator accounts, and prints each sign-in code in the terminal:
+
+```bash
+uv sync && (cd web && npm install)
+gh release download -p ihub.duckdb -D data          # the latest research database
+uv run python scripts/reporting_demo.py             # http://localhost:3000/reporting
+```
+
+Stop other servers on ports 8000 and 3000 first. `--database PATH` uses another database and `--fresh` deletes the demo records.
+
 ### Trying a connector against its live source
 
 `--source` runs one connector (or several, repeating the flag), even if it is disabled in

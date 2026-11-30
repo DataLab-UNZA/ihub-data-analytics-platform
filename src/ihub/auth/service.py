@@ -277,6 +277,9 @@ class AuthService:
     def list_users(self) -> list[User]:
         return self._store.users.list_all()
 
+    def find_user(self, user_id: str) -> User | None:
+        return self._store.users.get(user_id)
+
     def recent_events(self, limit: int = 100) -> list[AuthEvent]:
         return self._store.audit.recent(limit)
 
