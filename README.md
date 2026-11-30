@@ -114,15 +114,15 @@ cd transform && uv run dbt build --profiles-dir . && cd ..
 
 ### Trying quarterly reporting
 
-[Quarterly reporting](docs/decisions/ADR-019-quarterly-research-reporting.md) is switched off unless configured. One command starts it on your computer with demo staff, head and administrator accounts, and prints each sign-in code in the terminal:
+[Quarterly reporting](docs/decisions/ADR-019-quarterly-research-reporting.md) is switched off unless configured. With [uv](https://docs.astral.sh/uv/) and Node 20.9 or later installed, one command runs it on your computer:
 
 ```bash
-uv sync && (cd web && npm install)
-gh release download -p ihub.duckdb -D data          # the latest research database
-uv run python scripts/reporting_demo.py             # http://localhost:3000/reporting
+uv run python scripts/reporting_demo.py
 ```
 
-Stop other servers on ports 8000 and 3000 first. `--database PATH` uses another database and `--fresh` deletes the demo records.
+The first run installs the web packages and downloads the latest research database. It then opens a page where you choose **staff member**, **head of department** or **administrator**; no code is needed. To switch, return to that page. Free ports are picked automatically, so other servers can stay running. Press Ctrl+C to stop; `--fresh` deletes the demo records and `--database PATH` uses another database.
+
+The one-click sign-in exists only in this local script: it listens on your computer only, offers only the three demo accounts and is never deployed.
 
 ### Trying a connector against its live source
 
