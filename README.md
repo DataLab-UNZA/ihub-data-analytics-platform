@@ -120,9 +120,17 @@ cd transform && uv run dbt build --profiles-dir . && cd ..
 uv run python scripts/reporting_demo.py
 ```
 
-The first run installs the web packages and downloads the latest research database. It then opens a page where you choose **staff member**, **head of department** or **administrator**; no code is needed. To switch, return to that page. Free ports are picked automatically, so other servers can stay running. Press Ctrl+C to stop; `--fresh` deletes the demo records and `--database PATH` uses another database.
+The first run installs the web packages and downloads the latest research database. It then opens the usual sign-in page. Enter one of these emails and you are signed in; no code is needed:
 
-The one-click sign-in exists only in this local script: it listens on your computer only, offers only the three demo accounts and is never deployed.
+| Email | Level |
+|---|---|
+| `staff@demo.example.org` | staff member |
+| `head@demo.example.org` | head of department |
+| `admin@demo.example.org` | administrator |
+
+To switch, sign out and enter another. Free ports are picked automatically, so other servers can stay running. Press Ctrl+C to stop; `--fresh` deletes the demo records and `--database PATH` uses another database.
+
+Signing in without a code exists only in this local script, for these three addresses. The application's sign-in is unchanged, and the script is never deployed.
 
 ### Trying a connector against its live source
 

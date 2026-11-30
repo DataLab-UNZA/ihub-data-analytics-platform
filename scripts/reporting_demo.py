@@ -1,27 +1,29 @@
-"""Run quarterly reporting on your own computer and sign in with one click (ADR-019).
+"""Run quarterly reporting on your own computer, without sign-in codes (ADR-019).
 
     uv run python scripts/reporting_demo.py [--database PATH] [--fresh] [--no-build] [--no-open]
 
 It installs the web packages and downloads the latest research database if they are missing,
-picks free ports, creates a staff, head of department and administrator account, and opens a
-page with one button for each. Press Ctrl+C to stop. Needs uv and Node 20.9 or later.
+picks free ports and opens the normal sign-in page. Entering one of the three demo addresses
+(staff, head of department, administrator) signs straight in; no code is sent or asked for.
+Press Ctrl+C to stop. Needs uv and Node 20.9 or later.
 
-SECURITY. The one-click page signs people in without a code, so it exists only here, never in
-the application:
+SECURITY. Signing in without a code exists only here, never in the application, whose sign-in
+is unchanged. A small local server stands in front of the web app and answers the sign-in
+form itself for the demo addresses; everything else it passes on untouched.
 
-* this folder is left out of the API and web container images, and the script refuses to run
-  on Cloud Run;
-* the page, the API and the web app listen on 127.0.0.1 only;
-* the page offers the three demo accounts and no others, accepts only its own form (a secret
-  made for each run, with the Host and Origin checked), and cannot be framed;
-* accounts and records live in git-ignored ``data/demo-*.sqlite`` files, separate from any
+* This folder is left out of the API and web container images, and the script refuses to run
+  on Cloud Run.
+* The local server, the API and the web app listen on 127.0.0.1 only.
+* Only the three demo addresses skip the code. The sign-in form must come from this site
+  (Origin checked), and requests under any other host name are refused.
+* Accounts and records live in git-ignored ``data/demo-*.sqlite`` files, separate from any
   other iHub data on the computer.
 """
 
 from __future__ import annotations
 
 import argparse
-import html
+import http.client
 import os
 import secrets
 import shutil
@@ -37,11 +39,13 @@ import webbrowser
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import timedelta
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ihub.auth.config import AuthConfig, parse_email_list, utc_now
 from ihub.auth.email_codes import EmailCodeService
+from ihub.auth.errors import AuthError
 from ihub.auth.service import AuthService, SignInResult
 from ihub.auth.sqlite_store import SqliteAuthStore
 from ihub.auth.tokens import TokenService
@@ -58,8 +62,23 @@ DATABASE_URL = (
 SCHOOL = "School of Natural and Applied Sciences"
 DEPARTMENT = "Pure and Applied Chemistry"
 #: The first port tried for each server; the next free one is used when it is taken.
-API_PORT, WEB_PORT, DOOR_PORT = 8000, 3000, 4000
+#: People open SITE_PORT; the web app itself runs behind it on WEB_PORT.
+API_PORT, SITE_PORT, WEB_PORT = 8000, 3000, 3100
 PORTS_TRIED = 40
+MAX_BODY = 5_000_000  # bytes; the largest thing the app accepts is a 2 MB photo
+#: Headers that describe one connection, so are not passed on.
+_HOP_BY_HOP = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -68,7 +87,6 @@ class Account:
     email: str
     name: str
     role: UnitRole | None  # the reporting role in the demo department
-    button: str
     purpose: str
 
 
@@ -78,24 +96,21 @@ ACCOUNTS = (
         "staff@demo.example.org",
         "Demo Chemistry Lecturer",
         UnitRole.CONTRIBUTOR,
-        "staff member",
-        "Add activities and suggested publications, then submit them.",
+        "add and submit activities",
     ),
     Account(
         "head",
         "head@demo.example.org",
         "Demo Head of Chemistry",
         UnitRole.HEAD,
-        "head of department",
-        "Approve submitted records or return them with a note.",
+        "approve or return them",
     ),
     Account(
         "admin",
         "admin@demo.example.org",
         "Demo Administrator",
         None,
-        "administrator",
-        "Say who reports where, and lock a quarter.",
+        "assign people and lock a quarter",
     ),
 )
 ADMIN = ACCOUNTS[-1]
@@ -265,108 +280,70 @@ def seed(accounts: DemoAccounts, settings: Settings) -> None:
             reporting.assign(principals[ADMIN.key], Assignment(user_id, department, account.role))
 
 
-# --- the one-click sign-in page ----------------------------------------------------------------
+# --- the local server in front of the web app --------------------------------------------------
 
-_PAGE = """<!doctype html>
-<html lang="en-GB"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>iHub demo sign-in</title>
-<style>
- body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto;
-        padding: 0 1rem; color: #222; background: #fff }}
- form {{ margin: 0 0 1.25rem }}
- button {{ width: 100%; padding: .8rem; font: inherit; font-weight: 600; color: #fff;
-          background: #1f7a96; border: 0; cursor: pointer }}
- p {{ margin: .35rem 0 1rem }} small {{ color: #666 }}
-</style></head><body>
-<h1>Quarterly reporting demo</h1>
-<p>Choose who to be. To switch, come back to this page and choose again.</p>
-{forms}
-<small>Local demonstration only. Demo accounts, not real sign-in.</small>
-</body></html>"""
 
-_FORM = """<form method="post" action="/sign-in">
-<input type="hidden" name="secret" value="{secret}">
-<input type="hidden" name="account" value="{key}">
-<button type="submit">Continue as {button}</button><p>{purpose}</p></form>"""
+def _next_page(wanted: str) -> str:
+    """Where to go after signing in: a path on this site, by default the reporting page."""
+    safe = wanted.startswith("/") and not wanted.startswith("//")
+    safe = safe and "\\" not in wanted and wanted.isprintable() and wanted.isascii()
+    return wanted if safe and wanted != "/overview" else "/reporting"
 
 
 class _QuietServer(ThreadingHTTPServer):
+    daemon_threads = True
+
     def handle_error(self, request: object, client_address: object) -> None:
         if not isinstance(sys.exception(), ConnectionError):  # browsers drop spare connections
             super().handle_error(request, client_address)
 
 
-def door_server(accounts: DemoAccounts, port: int, web_url: str) -> ThreadingHTTPServer:
-    """The sign-in page on 127.0.0.1. See the module docstring for its protections."""
-    secret = secrets.token_urlsafe(32)
+def front_server(accounts: DemoAccounts, port: int, web_port: int) -> ThreadingHTTPServer:
+    """The address people open. See the module docstring for its protections."""
 
-    class Door(BaseHTTPRequestHandler):
+    class Front(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             pass
 
         def _own_address(self) -> str:
             return f"localhost:{self.server.server_address[1]}"
 
-        def _headers(self, status: int) -> None:
+        def _refuse(self, status: int, message: str) -> None:
+            data = message.encode()
             self.send_response(status)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
-                f"form-action http://{self._own_address()} {web_url}",
-            )
-
-        def _reply(self, status: int, body: str, kind: str = "text/plain") -> None:
-            data = body.encode()
-            self._headers(status)
-            self.send_header("Content-Type", f"{kind}; charset=utf-8")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
-        def _own_host(self) -> bool:
+        def _handle(self) -> None:
+            length = self.headers.get("Content-Length", "0")
+            if self.headers.get("Transfer-Encoding") or not length.isdigit():
+                return self._refuse(411, "The request must say how long it is.")
+            if int(length) > MAX_BODY:
+                return self._refuse(413, "That is too large.")
+            body = self.rfile.read(int(length))
             # Refuses other names that point at this computer (DNS rebinding).
-            return self.headers.get("Host") == self._own_address()
+            if self.headers.get("Host") != self._own_address():
+                return self._refuse(403, f"Open http://{self._own_address()} instead.")
+            if self.command == "POST" and urllib.parse.urlsplit(self.path).path == "/auth/email":
+                form = urllib.parse.parse_qs(body.decode(errors="replace"))
+                email = form.get("email", [""])[0].strip().lower()
+                account = next((a for a in ACCOUNTS if a.email == email), None)
+                if account:
+                    return self._sign_in(account, form.get("next", [""])[0])
+            return self._forward(body)
 
-        def do_GET(self) -> None:  # noqa: N802 (name set by http.server)
-            if not self._own_host():
-                return self._reply(403, "Open this page as http://localhost.")
-            if self.path != "/":
-                return self._reply(404, "Not found.")
-            forms = "".join(
-                _FORM.format(
-                    secret=secret,
-                    key=a.key,
-                    button=html.escape(a.button),
-                    purpose=html.escape(a.purpose),
-                )
-                for a in ACCOUNTS
-            )
-            return self._reply(200, _PAGE.format(forms=forms), "text/html")
+        # The names are set by http.server; every method is handled the same way.
+        do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = _handle  # noqa: N815
 
-        def do_POST(self) -> None:  # noqa: N802 (name set by http.server)
-            length = self.headers.get("Content-Length", "")
-            if not length.isdigit() or int(length) > 1000:
-                return self._reply(400, "Bad request.")
-            body = self.rfile.read(int(length)).decode(errors="replace")
-            origin = self.headers.get("Origin")
-            if not self._own_host() or origin not in (None, f"http://{self._own_address()}"):
-                return self._reply(403, "Refused.")
-            if self.path != "/sign-in":
-                return self._reply(404, "Not found.")
-            form = urllib.parse.parse_qs(body)
-            given = form.get("secret", [""])[0]
-            if not secrets.compare_digest(given.encode(), secret.encode()):
-                return self._reply(403, "This page is out of date. Reload it and try again.")
-            try:
-                tokens = accounts.sign_in(form.get("account", [""])[0])
-            except DemoError as error:
-                return self._reply(400, str(error))
-            self._headers(303)
-            self.send_header("Location", f"{web_url}/reporting")
+        def _sign_in(self, account: Account, wanted: str) -> None:
+            if self.headers.get("Origin") != f"http://{self._own_address()}":
+                return self._refuse(403, "The sign-in form must be sent from this site.")
+            tokens = accounts.sign_in(account.key)
+            self.send_response(303)
+            self.send_header("Location", _next_page(wanted))
+            self.send_header("Cache-Control", "no-store")
             for name, value, seconds in (
                 ("ihub_at", tokens.access_token, tokens.access_expires_in),
                 ("ihub_rt", tokens.refresh_token, tokens.refresh_expires_in),
@@ -376,7 +353,52 @@ def door_server(accounts: DemoAccounts, port: int, web_url: str) -> ThreadingHTT
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-    return _QuietServer(("127.0.0.1", port), Door)
+        def _cookies(self, header: str) -> str:
+            """Drop an access token left by an earlier run, which would trap the browser
+            between the sign-in page and the app until it expired."""
+            try:
+                token = SimpleCookie(header).get("ihub_at")
+            except CookieError:
+                token = None
+            if token is None:
+                return header
+            try:
+                accounts.service.principal(token.value)
+            except AuthError:
+                parts = [part.strip() for part in header.split(";")]
+                return "; ".join(part for part in parts if not part.startswith("ihub_at="))
+            return header
+
+        def _forward(self, body: bytes) -> None:
+            upstream = http.client.HTTPConnection("127.0.0.1", web_port, timeout=60)
+            try:
+                upstream.putrequest(
+                    self.command, self.path, skip_host=True, skip_accept_encoding=True
+                )
+                for name, value in self.headers.items():
+                    if name.lower() == "cookie":
+                        value = self._cookies(value)
+                    if name.lower() not in _HOP_BY_HOP:
+                        upstream.putheader(name, value)
+                upstream.putheader("Connection", "close")
+                upstream.endheaders(body or None)
+                answer = upstream.getresponse()
+            except (OSError, http.client.HTTPException):
+                upstream.close()
+                return self._refuse(502, "The web app did not answer.")
+            try:
+                self.send_response_only(answer.status, answer.reason)
+                for name, value in answer.getheaders():
+                    if name.lower() not in _HOP_BY_HOP:
+                        self.send_header(name, value)
+                self.end_headers()
+                while chunk := answer.read1(65536):  # pages arrive in parts
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            finally:
+                upstream.close()
+
+    return _QuietServer(("127.0.0.1", port), Front)
 
 
 # --- running -----------------------------------------------------------------------------------
@@ -410,10 +432,10 @@ def run(database: Path, *, fresh: bool, build: bool, open_browser: bool) -> None
     if not (node and npm):
         raise DemoError("Install Node 20.9 or later (https://nodejs.org), then run this again.")
     api_port = free_port(API_PORT)
-    web_port = free_port(WEB_PORT, {api_port})
-    door_port = free_port(DOOR_PORT, {api_port, web_port})
-    env = {**os.environ, **environment(database, api_port, web_port)}
-    web_url, door_url = f"http://localhost:{web_port}", f"http://localhost:{door_port}/"
+    site_port = free_port(SITE_PORT, {api_port})
+    web_port = free_port(WEB_PORT, {api_port, site_port})
+    env = {**os.environ, **environment(database, api_port, site_port)}
+    login_url = f"http://localhost:{site_port}/login"
     logs = Path(tempfile.mkdtemp(prefix="ihub-reporting-demo-"))
 
     next_cli = WEB / "node_modules" / "next" / "dist" / "bin" / "next"
@@ -433,7 +455,7 @@ def run(database: Path, *, fresh: bool, build: bool, open_browser: bool) -> None
     seed(accounts, settings)
 
     processes: list[subprocess.Popen] = []
-    door: ThreadingHTTPServer | None = None
+    front: ThreadingHTTPServer | None = None
     try:
         api_command = [sys.executable, "-m", "uvicorn", "ihub.api.app:app"]
         api = _start([*api_command, "--port", str(api_port)], ROOT, env, logs / "api.log")
@@ -443,19 +465,21 @@ def run(database: Path, *, fresh: bool, build: bool, open_browser: bool) -> None
         web = _start(web_command, WEB, env, logs / "web.log")
         processes.append(web)
         _wait_for(f"http://127.0.0.1:{web_port}/healthz", web, logs / "web.log")
-        door = door_server(accounts, door_port, web_url)
-        threading.Thread(target=door.serve_forever, daemon=True).start()
-        print(f"\nQuarterly reporting is ready. Open:  {door_url}\n")
-        print("Choose staff member, head of department or administrator. No code is needed.")
-        print("To switch, open that address again. Press Ctrl+C to stop.\n", flush=True)
+        front = front_server(accounts, site_port, web_port)
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        print(f"\nQuarterly reporting is ready. Open:  {login_url}\n")
+        print("Enter one of these emails. No code is needed.")
+        for account in ACCOUNTS:
+            print(f"  {account.email:<26} {account.purpose}")
+        print("\nTo switch, sign out and enter another. Press Ctrl+C to stop.\n", flush=True)
         if open_browser:
-            webbrowser.open(door_url)
+            webbrowser.open(login_url)
         while all(process.poll() is None for process in processes):
             time.sleep(0.5)
         raise DemoError(f"A server stopped unexpectedly. See the logs in {logs}")
     finally:
-        if door:
-            door.shutdown()
+        if front:
+            front.shutdown()
         for process in processes:
             process.terminate()
         for process in processes:

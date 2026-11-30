@@ -6,11 +6,11 @@ developer's own computer.
 
 import http.client
 import importlib.util
-import re
 import shutil
 import sys
 import threading
 import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import duckdb
@@ -27,8 +27,6 @@ _spec = importlib.util.spec_from_file_location(
 demo = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = demo  # dataclasses look their module up here
 _spec.loader.exec_module(demo)
-
-WEB_URL = "http://localhost:3999"
 
 
 @pytest.fixture
@@ -49,28 +47,54 @@ def world(insights_db: Path, tmp_path: Path):
     return settings, demo.DemoAccounts(settings), database
 
 
-@pytest.fixture
-def door(world):
-    _, accounts, _ = world
-    server = demo.door_server(accounts, 0, WEB_URL)
+def _serve(server: ThreadingHTTPServer) -> int:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    port = server.server_address[1]
+    return server.server_address[1]
 
-    def request(method="GET", path="/", form=None, **headers):
+
+@pytest.fixture
+def site(world):
+    """The demo's front server with a stand-in for the web app that records what reaches it."""
+    _, accounts, _ = world
+    seen = []
+
+    class WebApp(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802 (name set by http.server)
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            seen.append((self.command, self.path, dict(self.headers), body))
+            self.send_response(307)
+            self.send_header("Location", "/login")
+            self.send_header("Set-Cookie", "a=1")
+            self.send_header("Set-Cookie", "b=2")
+            self.end_headers()
+            self.wfile.write(b"from the web app")
+
+        do_POST = do_GET  # noqa: N815
+
+    web = ThreadingHTTPServer(("127.0.0.1", 0), WebApp)
+    front = demo.front_server(accounts, 0, _serve(web))
+    port = _serve(front)
+
+    def request(method="GET", path="/", form=None, origin=True, **headers):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         headers = {"Host": f"localhost:{port}", **headers}
-        body = urllib.parse.urlencode(form) if form is not None else None
+        body = None
+        if form is not None:
+            body = urllib.parse.urlencode(form)
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            if origin:
+                headers["Origin"] = f"http://localhost:{port}" if origin is True else origin
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
-        return response, response.read().decode()
+        return response, response.read()
 
-    yield request, port
-    server.shutdown()
-    server.server_close()
-
-
-def _secret(page: str) -> str:
-    return re.search(r'name="secret" value="([^"]+)"', page).group(1)
+    yield request, seen, port
+    for server in (front, web):
+        server.shutdown()
+        server.server_close()
 
 
 def test_seeding_gives_the_roles_and_can_run_again(world) -> None:
@@ -83,18 +107,16 @@ def test_seeding_gives_the_roles_and_can_run_again(world) -> None:
     assert {u.email for u in accounts.service.list_users()} == {a.email for a in demo.ACCOUNTS}
 
 
-def test_one_click_signs_in_with_tokens_the_api_accepts(world, door) -> None:
+def test_a_demo_email_signs_in_without_a_code(world, site) -> None:
     settings, accounts, database = world
     demo.seed(accounts, settings)
-    request, _ = door
-    page, body = request()
-    assert page.status == 200 and "Continue as head of department" in body
-    assert "frame-ancestors 'none'" in page.getheader("Content-Security-Policy")
+    request, seen, _ = site
+    form = {"email": " Head@Demo.Example.org ", "next": "/overview"}
     for _ in range(8):  # switching is never rate limited
-        form = {"secret": _secret(body), "account": "head"}
-        response, _ = request("POST", "/sign-in", form)
+        response, _ = request("POST", "/auth/email", form)
         assert response.status == 303
-    assert response.getheader("Location") == f"{WEB_URL}/reporting"
+    assert seen == []  # no code was asked for
+    assert response.getheader("Location") == "/reporting"
     cookies = response.msg.get_all("Set-Cookie")
     assert all("HttpOnly" in c and "SameSite=Lax" in c for c in cookies)
     token = cookies[0].split(";")[0].removeprefix("ihub_at=")
@@ -110,23 +132,62 @@ def test_one_click_signs_in_with_tokens_the_api_accepts(world, door) -> None:
     assert me.json()["assignments"] == [{"unit_id": "unza/nas/chemistry", "role": "head"}]
 
 
-def test_the_sign_in_page_refuses_everyone_but_itself(door) -> None:
-    request, port = door
-    _, body = request()
-    good = {"secret": _secret(body), "account": "admin"}
+@pytest.mark.parametrize(
+    ("wanted", "expected"),
+    [
+        ("/topics", "/topics"),
+        ("", "/reporting"),
+        ("//evil.example", "/reporting"),
+        ("https://evil.example", "/reporting"),
+        ("/\\evil.example", "/reporting"),
+        ("/a\r\nSet-Cookie: x=1", "/reporting"),
+    ],
+)
+def test_sign_in_never_leads_off_the_site(wanted: str, expected: str) -> None:
+    assert demo._next_page(wanted) == expected
+
+
+def test_only_the_demo_emails_skip_the_code(site) -> None:
+    request, seen, _ = site
+    for email in ("someone@unza.ac.zm", "staff@demo.example.org.evil.example"):
+        response, body = request("POST", "/auth/email", {"email": email})
+        assert body == b"from the web app" and "ihub_at" not in str(response.msg)
+    assert [entry[1] for entry in seen] == ["/auth/email", "/auth/email"]
+    request("GET", "/auth/email?email=admin@demo.example.org")  # no sign-in by link
+    assert seen[-1][0] == "GET"
+
+
+def test_the_front_server_refuses_other_sites(site) -> None:
+    request, seen, port = site
+    form = {"email": "admin@demo.example.org"}
     refused = [
-        request("POST", "/sign-in", {**good, "secret": "guess"}),
-        request("POST", "/sign-in", good, Origin="https://evil.example"),
-        request("POST", "/sign-in", good, Origin="null"),
-        request("POST", "/sign-in", good, Host=f"evil.example:{port}"),
+        request("POST", "/auth/email", form, origin="https://evil.example"),
+        request("POST", "/auth/email", form, origin="null"),
+        request("POST", "/auth/email", form, origin=False),
+        request("POST", "/auth/email", form, Host=f"evil.example:{port}"),
         request(Host="127.0.0.1.evil.example"),
     ]
     for response, _ in refused:
-        assert response.status == 403
-        assert response.getheader("Set-Cookie") is None
-    stranger, _ = request("POST", "/sign-in", {**good, "account": "someone@unza.ac.zm"})
-    assert stranger.status == 400 and stranger.getheader("Set-Cookie") is None
-    assert request("GET", "/sign-in?account=admin")[0].status == 404  # no sign-in by link
+        assert response.status == 403 and response.getheader("Set-Cookie") is None
+    assert seen == []
+
+
+def test_everything_else_reaches_the_web_app_unchanged(world, site) -> None:
+    _, accounts, _ = world
+    request, seen, port = site
+    valid = accounts.sign_in("staff").access_token
+    response, body = request("POST", "/bff/reporting/entries?x=1", {"a": "b"})
+    assert response.status == 307 and body == b"from the web app"
+    assert response.getheader("Location") == "/login"
+    assert response.msg.get_all("Set-Cookie") == ["a=1", "b=2"]
+    method, path, headers, sent = seen[-1]
+    assert (method, path, sent) == ("POST", "/bff/reporting/entries?x=1", b"a=b")
+    assert headers["Host"] == f"localhost:{port}"
+
+    request(Cookie=f"ihub_at={valid}; ihub_rt=r")
+    assert seen[-1][2]["Cookie"] == f"ihub_at={valid}; ihub_rt=r"
+    request(Cookie="ihub_at=left-by-an-earlier-run; ihub_rt=r; theme=dark")
+    assert seen[-1][2]["Cookie"] == "ihub_rt=r; theme=dark"
 
 
 def test_the_demo_can_never_be_deployed(monkeypatch: pytest.MonkeyPatch) -> None:
