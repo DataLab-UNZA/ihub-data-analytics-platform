@@ -118,6 +118,16 @@ jobs:
           IHUB_SMTP_FROM: ${{ vars.IHUB_SMTP_FROM }}
           IHUB_SMTP_SSL: ${{ vars.IHUB_SMTP_SSL }}
         run: |
+          # Production requires sign-in, which cannot start without these. Stop here, so the
+          # working revision stays live, rather than deploy an app nobody can sign in to.
+          missing=""
+          for name in IHUB_AUTH_SECRET IHUB_GOOGLE_CLIENT_SECRET IHUB_SMTP_PASSWORD; do
+            [ -n "${!name}" ] || missing+=" $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secrets in the '${{ inputs.environment || 'production' }}' environment:$missing. Add them under Settings > Environments. Nothing was deployed."
+            exit 1
+          fi
           SHORT_REF="$(echo "$REF" | cut -c1-12)"
           API_IMAGE="$REGISTRY/api:$REF"
           WEB_IMAGE="$REGISTRY/web:$REF"
