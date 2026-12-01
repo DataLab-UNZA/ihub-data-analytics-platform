@@ -737,7 +737,7 @@ def test_only_a_head_reports_staffing(world: World) -> None:
 
 def test_one_staffing_return_and_one_record_per_item(world: World) -> None:
     world.create(who=world.head, kind=EntryKind.STAFFING, data=STAFFING)
-    with pytest.raises(DuplicateActivityError):
+    with pytest.raises(DuplicateActivityError, match="already has a staffing return"):
         world.create(who=world.head, kind=EntryKind.STAFFING, data={**STAFFING, "postdocs": 9})
     world.create(kind=EntryKind.EQUIPMENT, data=MICROSCOPE)
     with pytest.raises(DuplicateActivityError):
