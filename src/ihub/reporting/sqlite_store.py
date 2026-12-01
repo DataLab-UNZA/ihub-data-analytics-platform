@@ -2,7 +2,7 @@
 
 The schema uses only types and constraints PostgreSQL also has: text ids, ISO 8601 timestamps
 in UTC, integers, and a unique index that makes duplicate entries impossible even when two
-people save at the same moment. Money lives inside the JSON payload as whole minor units.
+people save at the same moment.
 """
 
 from __future__ import annotations
