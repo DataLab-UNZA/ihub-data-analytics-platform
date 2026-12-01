@@ -17,7 +17,8 @@ export async function bff(path, { method = 'GET', body } = {}) {
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = Array.isArray(data?.detail) ? data.detail.map((d) => d.msg).join('; ') : data?.detail;
-    throw new Error(detail || `Request failed (${response.status}).`);
+    // `status` and `data` let a screen act on a particular refusal (for example a duplicate).
+    throw Object.assign(new Error(detail || `Request failed (${response.status}).`), { status: response.status, data });
   }
   return data;
 }

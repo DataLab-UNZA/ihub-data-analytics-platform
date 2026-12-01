@@ -19,6 +19,7 @@ from ihub.auth.api import require
 from ihub.auth.errors import AuthError
 from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
+from ihub.reporting.limits import RateLimiter
 from ihub.reporting.models import (
     Assignment,
     Entry,
@@ -96,9 +97,10 @@ class PeriodIn(_Body):
     status: PeriodStatus
 
 
-def entry_out(entry: Entry, principal: Principal) -> dict[str, Any]:
+def entry_out(entry: Entry, principal: Principal, service: ReportingService) -> dict[str, Any]:
     """An entry as the screens need it. Other people's ids stay on the server."""
     return {
+        "author": service.person_name(entry.author_id),
         "entry_id": entry.entry_id,
         "year": entry.period.year,
         "quarter": entry.period.quarter,
@@ -120,6 +122,27 @@ def entry_out(entry: Entry, principal: Principal) -> dict[str, Any]:
 
 def build_reporting_router() -> APIRouter:
     router = APIRouter(prefix="/api/reporting", tags=["reporting"])
+    limiter = RateLimiter()
+
+    def within_limit(principal: Reader) -> None:
+        limiter.check(principal.user_id)
+
+    limited = [Depends(within_limit)]  # on every route that changes data
+
+    @router.get("/suggestions")
+    def suggestions(
+        principal: Reader,
+        service: Reporting,
+        year: Year,
+        quarter: Quarter,
+        department_id: Annotated[str, Query(max_length=200)],
+        q: Annotated[str, Query(max_length=200)] = "",
+    ) -> list[dict[str, Any]]:
+        """Publications from the research data for the person to confirm."""
+        found = service.suggestions(
+            principal, period=Period(year, quarter), department_id=department_id, search=q
+        )
+        return [{**asdict(item), "existing_entry_id": existing} for item, existing in found]
 
     @router.get("/me")
     def me(principal: Reader, service: Reporting) -> dict[str, Any]:
@@ -148,9 +171,9 @@ def build_reporting_router() -> APIRouter:
         found = service.entries(
             principal, period=period, status=status_, department_id=department_id, mine=mine
         )
-        return [entry_out(entry, principal) for entry in found]
+        return [entry_out(entry, principal, service) for entry in found]
 
-    @router.post("/entries", status_code=status.HTTP_201_CREATED)
+    @router.post("/entries", status_code=status.HTTP_201_CREATED, dependencies=limited)
     def create(body: EntryIn, principal: Reader, service: Reporting) -> dict[str, Any]:
         entry = service.create(
             principal,
@@ -159,20 +182,22 @@ def build_reporting_router() -> APIRouter:
             kind=body.kind,
             data=body.data,
         )
-        return entry_out(entry, principal)
+        return entry_out(entry, principal, service)
 
     @router.get("/entries/{entry_id}")
     def entry(entry_id: str, principal: Reader, service: Reporting) -> dict[str, Any]:
-        return entry_out(service.entry(principal, entry_id), principal)
+        return entry_out(service.entry(principal, entry_id), principal, service)
 
-    @router.patch("/entries/{entry_id}")
+    @router.patch("/entries/{entry_id}", dependencies=limited)
     def update(
         entry_id: str, body: EntryPatch, principal: Reader, service: Reporting
     ) -> dict[str, Any]:
         changed = service.update(principal, entry_id, version=body.version, data=body.data)
-        return entry_out(changed, principal)
+        return entry_out(changed, principal, service)
 
-    @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+    @router.delete(
+        "/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=limited
+    )
     def delete(
         entry_id: str,
         principal: Reader,
@@ -181,13 +206,15 @@ def build_reporting_router() -> APIRouter:
     ) -> None:
         service.delete(principal, entry_id, version=version)
 
-    @router.post("/entries/{entry_id}/submit")
+    @router.post("/entries/{entry_id}/submit", dependencies=limited)
     def submit(
         entry_id: str, body: VersionIn, principal: Reader, service: Reporting
     ) -> dict[str, Any]:
-        return entry_out(service.submit(principal, entry_id, version=body.version), principal)
+        return entry_out(
+            service.submit(principal, entry_id, version=body.version), principal, service
+        )
 
-    @router.post("/entries/{entry_id}/review")
+    @router.post("/entries/{entry_id}/review", dependencies=limited)
     def review(
         entry_id: str, body: ReviewIn, principal: Reader, service: Reporting
     ) -> dict[str, Any]:
@@ -198,12 +225,12 @@ def build_reporting_router() -> APIRouter:
             approve=body.decision == "approve",
             note=body.note,
         )
-        return entry_out(reviewed, principal)
+        return entry_out(reviewed, principal, service)
 
-    @router.post("/entries/{entry_id}/contributors")
+    @router.post("/entries/{entry_id}/contributors", dependencies=limited)
     def join(entry_id: str, principal: Reader, service: Reporting) -> dict[str, Any]:
         """Add yourself to a colleague's record (co-author or co-investigator)."""
-        return entry_out(service.join(principal, entry_id), principal)
+        return entry_out(service.join(principal, entry_id), principal, service)
 
     @router.get("/periods/{year}/{quarter}")
     def period(
@@ -215,7 +242,9 @@ def build_reporting_router() -> APIRouter:
         found = service.period_status(Period(year, quarter), school_id)
         return {"year": year, "quarter": quarter, "school_id": school_id, "status": found}
 
-    @router.put("/periods/{year}/{quarter}", status_code=status.HTTP_204_NO_CONTENT)
+    @router.put(
+        "/periods/{year}/{quarter}", status_code=status.HTTP_204_NO_CONTENT, dependencies=limited
+    )
     def set_period(
         year: int, quarter: int, body: PeriodIn, principal: Reader, service: Reporting
     ) -> None:
@@ -225,11 +254,11 @@ def build_reporting_router() -> APIRouter:
     def assignments(principal: Reader, service: Reporting) -> list[dict[str, Any]]:
         return [asdict(a) for a in service.all_assignments(principal)]
 
-    @router.post("/assignments", status_code=status.HTTP_204_NO_CONTENT)
+    @router.post("/assignments", status_code=status.HTTP_204_NO_CONTENT, dependencies=limited)
     def assign(body: AssignmentIn, principal: Reader, service: Reporting) -> None:
         service.assign(principal, Assignment(body.user_id, body.unit_id, body.role))
 
-    @router.delete("/assignments", status_code=status.HTTP_204_NO_CONTENT)
+    @router.delete("/assignments", status_code=status.HTTP_204_NO_CONTENT, dependencies=limited)
     def unassign(body: AssignmentIn, principal: Reader, service: Reporting) -> None:
         service.unassign(principal, Assignment(body.user_id, body.unit_id, body.role))
 

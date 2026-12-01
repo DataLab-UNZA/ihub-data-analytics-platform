@@ -9,10 +9,10 @@ import { roleLabel } from '@/config/roles';
 import { can } from '@/lib/permissions';
 import { useThemeMode } from '@/theme/Providers';
 
-function visible(items, user) {
+function visible(items, user, modules) {
   return items
-    .filter((item) => can(user, item.permission))
-    .map((item) => (item.children ? { ...item, children: visible(item.children, user) } : item))
+    .filter((item) => can(user, item.permission) && (!item.module || modules[item.module]))
+    .map((item) => (item.children ? { ...item, children: visible(item.children, user, modules) } : item))
     .filter((item) => !item.children || item.children.length > 0);
 }
 
@@ -29,9 +29,9 @@ function toMenu(items) {
  * new charts and dashboards, the data refresh time and the user menu. The user menu holds
  * the light and dark mode switch.
  */
-export default function Header({ active, user, refreshed }) {
+export default function Header({ active, user, refreshed, modules = {} }) {
   const selected = activePath(active);
-  const items = toMenu(visible(NAV_ITEMS, user));
+  const items = toMenu(visible(NAV_ITEMS, user, modules));
   const canBuild = can(user, 'reports:manage');
   const { mode, toggleMode } = useThemeMode();
   const dark = mode === 'dark';

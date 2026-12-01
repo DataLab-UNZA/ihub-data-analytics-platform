@@ -47,6 +47,7 @@ from ihub.reporting.models import (
     UnitRole,
 )
 from ihub.reporting.store import DuplicateEntryError, EntryQuery, ReportingStore
+from ihub.reporting.suggestions import PublicationFinder, Suggestion
 
 #: Returns the units that report: the pilot school and its departments.
 UnitDirectory = Callable[[], list[Unit]]
@@ -98,11 +99,15 @@ class ReportingService:
         units: UnitDirectory,
         user_exists: Callable[[str], bool],
         clock: Callable[[], datetime] = _now,
+        name_of: Callable[[str], str | None] = lambda _: None,
+        find_publications: PublicationFinder = lambda name, year, search: [],
     ) -> None:
         self._store = store
         self._units = units
         self._user_exists = user_exists
         self._clock = clock
+        self._name_of = name_of
+        self._find_publications = find_publications
 
     # units and roles -----------------------------------------------------------------------
 
@@ -332,6 +337,38 @@ class ReportingService:
             )
             self._store.add_contributor(entry_id, principal.user_id, event)
         return self.entry(principal, entry_id)
+
+    # suggestions ---------------------------------------------------------------------------------
+
+    def person_name(self, user_id: str) -> str | None:
+        """What to call a person on a record the viewer is already allowed to see."""
+        return self._name_of(user_id)
+
+    def suggestions(
+        self, principal: Principal, *, period: Period, department_id: str, search: str = ""
+    ) -> list[tuple[Suggestion, str | None]]:
+        """Publications to confirm, each with the id of the record that already reports it."""
+        if department_id not in self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
+            raise PermissionDeniedError("You can only report for a department you belong to.")
+        found = self._find_publications(self._name_of(principal.user_id), period.year, search[:200])
+        results = []
+        for suggestion in found:
+            data = {
+                "title": suggestion.title,
+                "publication_type": suggestion.publication_type,
+                "year": suggestion.year,
+                "doi": suggestion.doi,
+            }
+            try:
+                _, key = _validated(EntryKind.PUBLICATION, data)
+            except InvalidRequestError:  # a malformed DOI in a source record
+                suggestion = replace(suggestion, doi=None)  # offer it without the bad DOI
+                _, key = _validated(EntryKind.PUBLICATION, {**data, "doi": None})
+            existing = self._store.find_duplicate(
+                period, department_id, EntryKind.PUBLICATION.value, key or ""
+            )
+            results.append((suggestion, existing.entry_id if existing else None))
+        return results
 
     # periods -------------------------------------------------------------------------------------
 

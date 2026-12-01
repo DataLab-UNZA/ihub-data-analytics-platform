@@ -3075,3 +3075,54 @@ a.bar-list__label {
 .guide__related ul { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 14px; }
 
 .explore__back { font-size: 13px; }
+
+/* Quarterly reporting (ADR-019) */
+.reporting-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.reporting-toolbar__space { flex: 1; }
+.reporting-department { min-width: 260px; }
+.reporting-help { font-size: 12.5px; color: var(--muted); }
+.reporting-gap { display: block; margin: 12px 0; }
+.reporting-record__title { font-weight: 500; overflow-wrap: anywhere; }
+.reporting-record__note { margin-top: 4px; font-size: 12.5px; color: var(--warning); }
+.reporting-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.reporting-facts {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.reporting-facts div { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 12px; }
+.reporting-facts dt { color: var(--muted); }
+.reporting-facts dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.reporting-suggestions { margin-top: 8px; }
+
+.reporting-suggestions li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--divider);
+}
+
+.reporting-suggestions__title { font-size: 13.5px; overflow-wrap: anywhere; }
+.reporting-suggestions__side { display: grid; justify-items: end; gap: 6px; }
+
+.reporting-assign {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  align-items: end;
+  column-gap: 16px;
+  margin-bottom: 12px;
+}
+
+.reporting-assign > .ant-btn { justify-self: start; margin-bottom: 24px; }

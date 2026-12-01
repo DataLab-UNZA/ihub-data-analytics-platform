@@ -3,11 +3,13 @@
  * `id` is referenced by `nav` in src/config/screens.js to mark the active item.
  * `permission` hides an item from users whose role lacks it (ADR-010; the API enforces
  * the same rule, this only keeps the menu honest). A group with no visible child is hidden.
+ * `module` hides an item where that optional module is switched off.
  */
 export const NAV_ITEMS = [
   { id: 'dashboards', label: 'Dashboards', href: '/dashboards' },
   { id: 'charts', label: 'Charts', href: '/charts' },
   { id: 'explore', label: 'Explore', href: '/explore' },
+  { id: 'reporting', label: 'Reporting', href: '/reporting', module: 'reporting' },
   {
     id: 'research',
     label: 'Research',

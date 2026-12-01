@@ -112,6 +112,26 @@ uv run python -m ihub.ingest
 cd transform && uv run dbt build --profiles-dir . && cd ..
 ```
 
+### Trying quarterly reporting
+
+[Quarterly reporting](docs/decisions/ADR-019-quarterly-research-reporting.md) is switched off unless configured. With [uv](https://docs.astral.sh/uv/) and Node 20.9 or later installed, one command runs it on your computer:
+
+```bash
+uv run python scripts/reporting_demo.py
+```
+
+The first run installs the web packages and downloads the latest research database. It then opens the usual sign-in page. Enter one of these emails and you are signed in; no code is needed:
+
+| Email | Level |
+|---|---|
+| `staff@demo.example.org` | staff member |
+| `head@demo.example.org` | head of department |
+| `admin@demo.example.org` | administrator |
+
+To switch, sign out and enter another. Free ports are picked automatically, so other servers can stay running. Press Ctrl+C to stop; `--fresh` deletes the demo records and `--database PATH` uses another database.
+
+Signing in without a code exists only in this local script, for these three addresses. The application's sign-in is unchanged, and the script is never deployed. This shortcut is temporary: remove it once sign-in by email code works for the team.
+
 ### Trying a connector against its live source
 
 `--source` runs one connector (or several, repeating the flag), even if it is disabled in

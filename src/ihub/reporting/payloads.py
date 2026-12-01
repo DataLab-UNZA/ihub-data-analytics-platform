@@ -193,4 +193,4 @@ def dedupe_key(payload: _Payload) -> str | None:
 
 def title_of(data: dict[str, Any]) -> str:
     """A short label for an entry in a list."""
-    return str(data.get("title") or data.get("partner") or data.get("description") or "")[:200]
+    return str(data.get("title") or data.get("partner") or data.get("description") or "")[:500]

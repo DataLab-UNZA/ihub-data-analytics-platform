@@ -15,8 +15,9 @@ import SiteFooter from './SiteFooter';
  * @param {object} filterOptions Real option lists for the global filters.
  * @param {object} initialFilters Filter values saved in the browser's cookie.
  * @param {object|null} user The signed-in user from /api/auth/me (null when sign-in is off).
+ * @param {object} modules Which optional modules are switched on, e.g. `{ reporting: true }`.
  */
-export default function AppShell({ children, refreshed, filterOptions, initialFilters, user }) {
+export default function AppShell({ children, refreshed, filterOptions, initialFilters, user, modules }) {
   const pathname = usePathname();
   const screen = getScreen(pathname);
 
@@ -26,7 +27,7 @@ export default function AppShell({ children, refreshed, filterOptions, initialFi
         Skip to main content
       </a>
       <div className="app">
-        <Header active={screen.nav} user={user} refreshed={refreshed ?? screen.refreshed} />
+        <Header active={screen.nav} user={user} modules={modules} refreshed={refreshed ?? screen.refreshed} />
         <div className="app__body">
           <main className="main" id="main">
             {children}

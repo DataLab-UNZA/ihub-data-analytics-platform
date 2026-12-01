@@ -15,11 +15,13 @@ from ihub.auth.errors import (
     InvalidRequestError,
     NotFoundError,
     PermissionDeniedError,
+    RateLimitedError,
 )
 from ihub.auth.models import Principal
 from ihub.auth.rbac import ROLE_PERMISSIONS, Permission, Role
 from ihub.reporting import payloads
 from ihub.reporting.factory import build_reporting_service, mart_units
+from ihub.reporting.limits import RateLimiter
 from ihub.reporting.models import (
     Assignment,
     EntryKind,
@@ -32,6 +34,7 @@ from ihub.reporting.models import (
 from ihub.reporting.service import DuplicateActivityError, ReportingService
 from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.reporting.store import EntryQuery
+from ihub.reporting.suggestions import Suggestion, mart_publication_finder, same_person
 from ihub.settings import Settings
 from tests.auth_helpers import ADMIN, STAFF, make_harness
 
@@ -601,3 +604,89 @@ def test_the_api_refuses_identity_and_unknown_fields_in_a_request(api) -> None:
     body["quarter"] = 5
     assert staff.post("/api/reporting/entries", json=body).status_code == 422
     assert staff.get("/api/reporting/entries", params={"year": 2026}).status_code == 400
+
+
+# --- suggestions and limits ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "author", "expected"),
+    [
+        ("Alice Mwansa", "Mwansa, Alice", True),
+        ("Dr. Alice Mwansa", "Alice B. Mwansa", True),
+        ("Alice Mwansa", "Alice Banda", False),
+        ("Mwansa", "Alice Mwansa", False),  # one word is not enough to say who someone is
+        ("Alice Chanda Mwansa", "Alice Mwansa", True),
+    ],
+)
+def test_names_are_matched_cautiously(name: str, author: str, expected: bool) -> None:
+    assert same_person(name, author) is expected
+
+
+def test_suggestions_come_from_the_research_data(insights_db: Path) -> None:
+    find = mart_publication_finder(lambda: insights_db)
+    by_name = find("Alice Mwansa", 2020, "")
+    assert by_name and all(item.year == 2020 for item in by_name)
+    assert find("Nobody At All", 2020, "") == []
+    assert find(None, 2020, "") == []
+    searched = find(None, 2020, by_name[0].title)
+    assert by_name[0].title in [item.title for item in searched]
+    assert find("Alice Mwansa", 2020, "ab") == []  # too short to search
+    assert find(None, 2020, "100% _ not a pattern") == []
+
+
+def test_suggestions_mark_what_the_department_already_reported(tmp_path: Path) -> None:
+    found = Suggestion(
+        PAPER["title"], "journal_article", 2026, "10.1371/journal.pone.0352400", None
+    )
+    broken = Suggestion("Another paper", "other", 2026, "not-a-doi", None)
+    service = ReportingService(
+        SqliteReportingStore(tmp_path / "s.sqlite"),
+        lambda: [SCHOOL, CHEM, PHYS],
+        lambda _: True,
+        find_publications=lambda name, year, search: [found, broken],
+    )
+    service.assign(
+        person("admin", Role.ADMIN), Assignment("author", CHEM.unit_id, UnitRole.CONTRIBUTOR)
+    )
+    author = person("author")
+    entry = service.create(
+        author, period=Q4, department_id=CHEM.unit_id, kind=EntryKind.PUBLICATION, data=PAPER
+    )
+    results = service.suggestions(author, period=Q4, department_id=CHEM.unit_id)
+    assert [existing for _, existing in results] == [entry.entry_id, None]
+    assert results[1][0].doi is None  # a malformed source DOI is not offered
+    with pytest.raises(PermissionDeniedError):
+        service.suggestions(author, period=Q4, department_id=PHYS.unit_id)
+
+
+def test_a_person_changing_things_too_fast_is_asked_to_wait() -> None:
+    now = [0.0]
+    limiter = RateLimiter(limit=2, window=60, clock=lambda: now[0])
+    limiter.check("a")
+    limiter.check("a")
+    with pytest.raises(RateLimitedError) as refused:
+        limiter.check("a")
+    assert refused.value.retry_after == 61
+    limiter.check("b")  # one person's limit is not another's
+    now[0] = 60
+    limiter.check("a")
+
+
+def test_the_limit_follows_the_signed_in_person_not_the_request(api) -> None:
+    _, admin, staff, staff_id = api
+    body = {"user_id": staff_id, "unit_id": CHEM.unit_id, "role": "contributor"}
+    for _ in range(60):
+        admin.post("/api/reporting/assignments", json=body)
+    assert admin.post("/api/reporting/assignments", json=body).status_code == 429
+    # Another person's token has its own allowance, whatever the request says about identity.
+    other = staff.post("/api/reporting/assignments", json=body, headers={"X-User-Id": "admin"})
+    assert other.status_code == 403  # judged as themselves: not an administrator, not limited
+
+
+def test_the_api_limits_changes_but_not_reading(api) -> None:
+    _, admin, _, staff_id = api
+    body = {"user_id": staff_id, "unit_id": CHEM.unit_id, "role": "contributor"}
+    codes = [admin.post("/api/reporting/assignments", json=body).status_code for _ in range(61)]
+    assert codes[:60] == [204] * 60 and codes[60] == 429
+    assert admin.get("/api/reporting/me").status_code == 200
