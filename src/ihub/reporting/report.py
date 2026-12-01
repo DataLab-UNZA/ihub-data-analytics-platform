@@ -193,7 +193,10 @@ def build_report(
                 str(books),
             )
         )
-        condition_rows.append((unit.name, *(str(n) for n in figure["equipment"].values())))
+        if _of(entries, unit, EntryKind.EQUIPMENT):
+            condition_rows.append((unit.name, *(str(n) for n in figure["equipment"].values())))
+        else:  # nothing sent: not the same as no equipment
+            condition_rows.append((unit.name, NOT_REPORTED, "–", "–", "–"))
 
     project_rows = [
         (
@@ -203,7 +206,7 @@ def build_report(
             clean(d.get("co_investigators", "")),
             _FUNDING[d["funding"]],
             words(d["status"]),
-            f"{d.get('start_date') or '?'} to {d.get('end_date') or '?'}",
+            f"{d.get('start_date') or 'Not given'} to {d.get('end_date') or 'not given'}",
         )
         for unit in units
         for d in _of(entries, unit, EntryKind.PROJECT)

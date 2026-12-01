@@ -962,6 +962,7 @@ def test_the_slides_hold_the_same_figures(world: World) -> None:
     content = world.service.export(world.dean, Q4, "pptx")
     text = _slide_text(content)
     assert "Staff and postgraduate students" in text and CHEM.name in text
+    assert "Not reported" in text  # a department with no equipment is not shown as zero
     assert all(f"Plan number {number}." in text for number in range(25))  # nothing cut off
     assert "Plans for next quarter (continued)" in text
 

@@ -16,7 +16,7 @@ from ihub.reporting.report import NONE, Part, Report, Table, clean
 
 MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 ROWS_PER_SLIDE = 9
-LINES_PER_SLIDE = 8
+LINES_PER_SLIDE = 10
 MAX_LINE = 220
 _WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 _BRAND = RGBColor(0x1F, 0x7A, 0x96)
@@ -70,7 +70,7 @@ def _table(show: Presentation, title: str, table: Table) -> None:
 
 def _lists(show: Presentation, part: Part) -> None:
     lines = [
-        f"{department}: {line}"
+        f"{department}: {line}" if len(part.lists) > 1 else line
         for department, found in part.lists
         for line in found
         if line != NONE
