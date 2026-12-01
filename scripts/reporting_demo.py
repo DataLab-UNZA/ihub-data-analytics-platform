@@ -154,20 +154,48 @@ def free_port(
     raise DemoError(f"No free port between {first} and {first + PORTS_TRIED - 1}.")
 
 
-def download(url: str, target: Path) -> None:
-    """Save ``url`` as ``target``, leaving no half-written file behind."""
+def _receive(url: str, part: Path) -> None:
+    """Add to ``part`` what is still missing of ``url``; raise OSError if it stops short."""
+    have = part.stat().st_size if part.exists() else 0
+    request = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        if response.status != 206:  # the whole file is coming: start again
+            have = 0
+        length = response.headers.get("Content-Length")
+        total = have + int(length) if length else None
+        shown = 0
+        with part.open("ab" if have else "wb") as out:
+            while chunk := response.read(1 << 16):
+                out.write(chunk)
+                have += len(chunk)
+                if total and have * 10 // total > shown:
+                    shown = have * 10 // total
+                    print(f"  {shown * 10}% of {total // 1_000_000} MB", flush=True)
+    if total is not None and have < total:
+        raise OSError("the download was cut short")
+
+
+def download(url: str, target: Path, attempts: int = 8) -> None:
+    """Save ``url`` as ``target``, carrying on after interruptions and leaving no
+    half-written file behind."""
     part = target.with_name(target.name + ".part")
     target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with urllib.request.urlopen(url, timeout=60) as response, part.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        part.replace(target)
-    except OSError as error:
-        part.unlink(missing_ok=True)
-        raise DemoError(
-            f"The research database could not be downloaded ({error}).\n"
-            f"Save {url} yourself, then run again with --database PATH."
-        ) from None
+    part.unlink(missing_ok=True)  # an old part may belong to an older release
+    for attempt in range(1, attempts + 1):
+        try:
+            _receive(url, part)
+            part.replace(target)
+            return
+        except (OSError, http.client.HTTPException) as error:
+            problem = error
+            if attempt < attempts:
+                print(f"  Interrupted ({error}). Trying again...", flush=True)
+                time.sleep(2)
+    part.unlink(missing_ok=True)
+    raise DemoError(
+        f"The research database could not be downloaded ({problem}).\n"
+        f"Save {url} yourself, then run again with --database PATH."
+    )
 
 
 def find_database(

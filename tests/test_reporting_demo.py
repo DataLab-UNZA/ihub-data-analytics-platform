@@ -297,3 +297,56 @@ def test_the_database_is_downloaded_only_when_the_default_is_missing(
     with pytest.raises(demo.DemoError):  # a named file is never replaced by a download
         demo.find_database(Path("other.duckdb"), tmp_path, fetch)
     assert len(fetched) == 1
+
+
+@pytest.fixture
+def flaky():
+    """A download server that drops the connection part-way until told otherwise."""
+    content = bytes(range(256)) * 2000
+    asked = []
+    state = {"drops": 2}
+
+    class Releases(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802 (name set by http.server)
+            wanted = self.headers.get("Range")
+            asked.append(wanted)
+            start = int(wanted.removeprefix("bytes=").removesuffix("-")) if wanted else 0
+            rest = content[start:]
+            self.send_response(206 if wanted else 200)
+            self.send_header("Content-Length", str(len(rest)))
+            self.end_headers()
+            if state["drops"]:
+                state["drops"] -= 1
+                rest = rest[: len(rest) // 2]
+            self.wfile.write(rest)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Releases)
+    port = _serve(server)
+    yield f"http://127.0.0.1:{port}/ihub.duckdb", content, asked, state
+    server.shutdown()
+    server.server_close()
+
+
+def test_an_interrupted_download_carries_on(
+    flaky, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, content, asked, _ = flaky
+    monkeypatch.setattr(demo.time, "sleep", lambda seconds: None)
+    target = tmp_path / "data" / "ihub.duckdb"
+    demo.download(url, target)
+    assert target.read_bytes() == content
+    assert asked[0] is None and all(r.startswith("bytes=") for r in asked[1:]) and len(asked) == 3
+
+
+def test_a_download_that_never_finishes_leaves_nothing(
+    flaky, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, _, _, state = flaky
+    state["drops"] = 99
+    monkeypatch.setattr(demo.time, "sleep", lambda seconds: None)
+    with pytest.raises(demo.DemoError, match="--database"):
+        demo.download(url, tmp_path / "ihub.duckdb", attempts=3)
+    assert list(tmp_path.iterdir()) == []
