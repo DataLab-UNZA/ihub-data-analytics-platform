@@ -690,3 +690,117 @@ def test_the_api_limits_changes_but_not_reading(api) -> None:
     codes = [admin.post("/api/reporting/assignments", json=body).status_code for _ in range(61)]
     assert codes[:60] == [204] * 60 and codes[60] == 429
     assert admin.get("/api/reporting/me").status_code == 200
+
+
+# --- staffing and equipment (ADR-020) ------------------------------------------------------------
+
+STAFFING = {name: 1 for name in payloads.Staffing.model_fields}
+MICROSCOPE = {"name": "Microscope", "category": "equipment", "quantity": 4, "status": "functional"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"phd_students": -1},
+        {"phd_students": 10_001},
+        {"phd_students": 1.5},
+        {"phd_students": "3"},
+        {"staff_names": "A. Person"},  # numbers only: no field for people
+    ],
+)
+def test_staffing_accepts_only_whole_numbers(world: World, change: dict) -> None:
+    with pytest.raises(InvalidRequestError):
+        world.create(who=world.head, kind=EntryKind.STAFFING, data={**STAFFING, **change})
+
+
+def test_every_staffing_number_is_required(world: World) -> None:
+    missing = {k: v for k, v in STAFFING.items() if k != "postdocs"}
+    with pytest.raises(InvalidRequestError):
+        world.create(who=world.head, kind=EntryKind.STAFFING, data=missing)
+
+
+def test_only_a_head_reports_staffing(world: World) -> None:
+    for who in (world.author, world.dean, world.admin, world.other_head):
+        with pytest.raises(PermissionDeniedError):
+            world.create(who=who, kind=EntryKind.STAFFING, data=STAFFING)
+    entry = world.create(who=world.head, kind=EntryKind.STAFFING, data=STAFFING)
+    with pytest.raises(NotFoundError):  # nobody can link themselves to it and read it
+        world.service.join(world.author, entry.entry_id)
+    sent = world.service.submit(world.head, entry.entry_id, version=1)
+    with pytest.raises(NotFoundError):
+        world.service.entry(world.author, sent.entry_id)
+    with pytest.raises(PermissionDeniedError):  # not their own
+        world.service.review(world.head, sent.entry_id, version=2, approve=True)
+    done = world.service.review(world.dean, sent.entry_id, version=2, approve=True)
+    assert done.status is EntryStatus.APPROVED
+
+
+def test_one_staffing_return_and_one_record_per_item(world: World) -> None:
+    world.create(who=world.head, kind=EntryKind.STAFFING, data=STAFFING)
+    with pytest.raises(DuplicateActivityError):
+        world.create(who=world.head, kind=EntryKind.STAFFING, data={**STAFFING, "postdocs": 9})
+    world.create(kind=EntryKind.EQUIPMENT, data=MICROSCOPE)
+    with pytest.raises(DuplicateActivityError):
+        world.create(kind=EntryKind.EQUIPMENT, data={**MICROSCOPE, "name": "  microscope "})
+    world.create(kind=EntryKind.EQUIPMENT, data={**MICROSCOPE, "category": "library"})
+
+
+def _approve(world: World, entry, author, reviewer):
+    sent = world.service.submit(author, entry.entry_id, version=entry.version)
+    return world.service.review(reviewer, entry.entry_id, version=sent.version, approve=True)
+
+
+def test_last_quarters_approved_records_can_be_copied(world: World) -> None:
+    q1 = Period(2027, 1)  # the quarter before it is in the previous year
+    approved = world.create(kind=EntryKind.EQUIPMENT, data=MICROSCOPE)
+    _approve(world, approved, world.author, world.head)
+    world.create(kind=EntryKind.EQUIPMENT, data={**MICROSCOPE, "name": "Unapproved oven"})
+    copy = lambda who: world.service.copy_previous(  # noqa: E731
+        who, period=q1, department_id=CHEM.unit_id, kind=EntryKind.EQUIPMENT
+    )
+    copies = copy(world.coauthor)
+    assert [(c.data["name"], c.status, c.period) for c in copies] == [
+        ("Microscope", EntryStatus.DRAFT, q1)
+    ]
+    assert copy(world.coauthor) == []  # nothing twice
+    for who in (world.outsider, world.physicist, world.dean):
+        with pytest.raises(PermissionDeniedError):
+            copy(who)
+
+
+def test_copying_keeps_to_the_rules(world: World) -> None:
+    with pytest.raises(InvalidRequestError):
+        world.service.copy_previous(
+            world.author, period=Q4, department_id=CHEM.unit_id, kind=EntryKind.PUBLICATION
+        )
+    with pytest.raises(PermissionDeniedError):
+        world.service.copy_previous(
+            world.author, period=Q4, department_id=CHEM.unit_id, kind=EntryKind.STAFFING
+        )
+    assert Period(2020, 1).previous() is None and Period(2027, 1).previous() == Period(2026, 4)
+    world.service.set_period_status(
+        world.dean, Period(2027, 1), SCHOOL.unit_id, PeriodStatus.LOCKED
+    )
+    entry = world.create(kind=EntryKind.EQUIPMENT, data=MICROSCOPE)
+    _approve(world, entry, world.author, world.head)
+    with pytest.raises(ConflictError):
+        world.service.copy_previous(
+            world.author,
+            period=Period(2027, 1),
+            department_id=CHEM.unit_id,
+            kind=EntryKind.EQUIPMENT,
+        )
+
+
+def test_copying_over_the_api(api) -> None:
+    _, admin, staff, staff_id = api
+    admin.post(
+        "/api/reporting/assignments",
+        json={"user_id": staff_id, "unit_id": CHEM.unit_id, "role": "contributor"},
+    )
+    body = {"year": 2026, "quarter": 4, "department_id": CHEM.unit_id, "kind": "equipment"}
+    assert staff.post("/api/reporting/copy-previous", json=body).json() == {"copied": 0}
+    assert (
+        staff.post("/api/reporting/copy-previous", json={**body, "kind": "staffing"}).status_code
+        == 403
+    )

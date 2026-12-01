@@ -15,7 +15,7 @@ export function toData(kind, values) {
   const data = {};
   for (const field of kindOf(kind).fields) {
     const value = values[field.name];
-    if (field.type === 'year') {
+    if (field.type === 'year' || (field.type === 'count' && String(value ?? '').trim() !== '')) {
       data[field.name] = Number(value);
     } else if (typeof value === 'string' ? value.trim() : value !== undefined && value !== null) {
       data[field.name] = typeof value === 'string' ? value.trim() : value;

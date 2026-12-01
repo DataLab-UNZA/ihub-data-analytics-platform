@@ -17,14 +17,24 @@ const yearRule = {
   },
 };
 
+const countRule = {
+  validator: (_, value) =>
+    value === undefined || value === '' || /^(\d{1,4}|10000)$/.test(String(value).trim())
+      ? Promise.resolve()
+      : Promise.reject(new Error('Enter a whole number from 0 to 10000')),
+};
+
 function Field({ field }) {
-  const required = field.required ? [{ required: true, whitespace: field.type !== 'select', message: `${field.label} is needed` }] : [];
-  const rules = [...required, ...(field.type === 'url' ? [linkRule] : []), ...(field.type === 'year' ? [yearRule] : [])];
+  const text = !['select', 'count'].includes(field.type);
+  const required = field.required ? [{ required: true, whitespace: text, message: `${field.label} is needed` }] : [];
+  const extra = { url: linkRule, year: yearRule, count: countRule }[field.type];
+  const rules = [...required, ...(extra ? [extra] : [])];
   let control = <Input maxLength={field.max} />;
   if (field.type === 'select') control = <Select options={field.options} placeholder="Choose one" />;
   if (field.type === 'long') control = <Input.TextArea rows={3} maxLength={4000} />;
   if (field.type === 'date') control = <Input type="date" />;
   if (field.type === 'year') control = <Input type="number" min={1900} max={2100} />;
+  if (field.type === 'count') control = <Input type="number" min={0} max={10000} inputMode="numeric" />;
   return (
     <Form.Item label={field.label} name={field.name} rules={rules} extra={field.hint}>
       {control}
@@ -38,9 +48,10 @@ function Field({ field }) {
  * @param {object|null} entry The record being edited; null to add a new one.
  * @param {object} period `{ year, quarter }` the record belongs to.
  * @param {string} departmentId The department a new record is reported for.
+ * @param {boolean} isHead Whether the person heads that department (staffing is theirs).
  * @param {() => void} onSaved Called after a change, so the list reloads.
  */
-export default function EntryForm({ entry, period, departmentId, onClose, onSaved }) {
+export default function EntryForm({ entry, period, departmentId, isHead, onClose, onSaved }) {
   const { message } = App.useApp();
   const [form] = Form.useForm();
   const [kind, setKind] = useState(entry?.kind ?? 'publication');
@@ -90,7 +101,7 @@ export default function EntryForm({ entry, period, departmentId, onClose, onSave
 
   return (
     <Modal
-      title={`${entry ? 'Edit' : 'Add'} activity · Q${period.quarter} ${period.year}`}
+      title={`${entry ? 'Edit' : 'Add'} record · Q${period.quarter} ${period.year}`}
       open
       onCancel={onClose}
       onOk={() => form.submit()}
@@ -101,7 +112,7 @@ export default function EntryForm({ entry, period, departmentId, onClose, onSave
       <Form form={form} layout="vertical" initialValues={initial(kind)} onFinish={save} scrollToFirstError>
         {!entry && (
           <Form.Item label="What are you reporting?">
-            <Select value={kind} onChange={changeKind} options={KINDS.map(({ value, label }) => ({ value, label }))} aria-label="Kind of activity" />
+            <Select value={kind} onChange={changeKind} options={KINDS.filter((k) => isHead || !k.headOnly).map(({ value, label }) => ({ value, label }))} aria-label="Kind of record" />
           </Form.Item>
         )}
         {kindOf(kind).fields.map((field) => (
@@ -114,7 +125,7 @@ export default function EntryForm({ entry, period, departmentId, onClose, onSave
           showIcon
           title={problem.text}
           action={
-            problem.existing && !entry ? (
+            problem.existing && !entry && !kindOf(kind).headOnly ? (
               <Button size="small" onClick={join} loading={saving}>
                 Add me to that record
               </Button>

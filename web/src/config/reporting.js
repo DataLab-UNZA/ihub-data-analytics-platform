@@ -20,6 +20,15 @@ const dates = [
 ];
 const description = { name: 'description', label: 'Description', type: 'long' };
 
+const count = (name, label) => ({ name, label, type: 'count', required: true });
+
+const STAFF_RANKS = [
+  ['professors', 'Professors and associate professors'],
+  ['senior_lecturers', 'Senior lecturers'],
+  ['lecturers_phd', 'Lecturers with a PhD'],
+  ['lecturers_without_phd', 'Lecturers without a PhD'],
+];
+
 export const KINDS = [
   {
     value: 'publication',
@@ -130,6 +139,55 @@ export const KINDS = [
     value: 'plan',
     label: 'Plan for next quarter',
     fields: [{ ...description, label: 'What is planned', required: true }],
+  },
+  {
+    value: 'equipment',
+    label: 'Equipment or facility',
+    carriedForward: true,
+    fields: [
+      { name: 'name', label: 'Name', type: 'text', required: true, max: 300 },
+      {
+        name: 'category',
+        label: 'Kind',
+        type: 'select',
+        required: true,
+        options: choices([
+          ['equipment', 'Equipment or machine'],
+          ['infrastructure', 'Laboratory, room or building'],
+          ['library', 'Library or electronic resource'],
+        ]),
+      },
+      count('quantity', 'Number'),
+      {
+        name: 'status',
+        label: 'Condition',
+        type: 'select',
+        required: true,
+        options: choices([
+          ['functional', 'Functional'],
+          ['needs_repair', 'Needs repair'],
+          ['not_functional', 'Not functional'],
+          ['under_rehabilitation', 'Being rehabilitated'],
+        ]),
+      },
+      { name: 'notes', label: 'Note', type: 'text', max: 300 },
+    ],
+  },
+  {
+    value: 'staffing',
+    label: 'Staffing levels',
+    headOnly: true,
+    carriedForward: true,
+    fields: [
+      ...STAFF_RANKS.flatMap(([rank, label]) => [
+        count(`${rank}_female`, `${label}: women`),
+        count(`${rank}_male`, `${label}: men`),
+      ]),
+      count('technical_support', 'Technical and support staff'),
+      count('postdocs', 'Postdoctoral fellows'),
+      count('phd_students', 'PhD students'),
+      count('masters_students', "Master's students"),
+    ],
   },
 ];
 
