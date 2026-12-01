@@ -51,6 +51,7 @@ from ihub.reporting.models import (
 )
 from ihub.reporting.store import DuplicateEntryError, EntryQuery, ReportingStore
 from ihub.reporting.suggestions import PublicationFinder, Suggestion
+from ihub.reporting.summary import Quarter
 
 #: Returns the units that report: the pilot school and its departments.
 UnitDirectory = Callable[[], list[Unit]]
@@ -393,6 +394,48 @@ class ReportingService:
             except DuplicateActivityError:
                 continue
         return copies
+
+    # the quarter as a whole ----------------------------------------------------------------------
+
+    def _departments_to_view(self, principal: Principal) -> list[Unit]:
+        """The departments whose figures the person may see: all for the university's readers,
+        a dean's school, or the departments they head."""
+        departments = [unit for unit in self._units() if unit.kind == "department"]
+        if principal.has(Permission.REPORTING_OVERVIEW):
+            return departments
+        deans = self._held(principal, UnitRole.DEAN)
+        heads = self._held(principal, UnitRole.HEAD)
+        return [u for u in departments if u.school_id in deans or u.unit_id in heads]
+
+    def may_view_figures(self, principal: Principal) -> bool:
+        return bool(self._departments_to_view(principal))
+
+    def quarter(
+        self, principal: Principal, period: Period, department_id: str | None = None
+    ) -> Quarter:
+        """The approved records behind a quarter's figures, within what the person may see."""
+        departments = self._departments_to_view(principal)
+        if department_id is not None:
+            departments = [u for u in departments if u.unit_id == department_id]
+        if not departments:
+            raise PermissionDeniedError(
+                "Only heads of department, deans and university readers see these figures."
+            )
+        ids = [unit.unit_id for unit in departments]
+
+        def listed(when: Period | None, status: EntryStatus) -> list[Entry]:
+            if when is None:
+                return []
+            query = EntryQuery(departments=ids, period=when, status=status)
+            return self._store.list_entries(query)
+
+        return Quarter(
+            period=period,
+            departments=departments,
+            current=listed(period, EntryStatus.APPROVED),
+            previous=listed(period.previous(), EntryStatus.APPROVED),
+            waiting=len(listed(period, EntryStatus.SUBMITTED)),
+        )
 
     # suggestions ---------------------------------------------------------------------------------
 

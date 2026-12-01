@@ -3126,3 +3126,12 @@ a.bar-list__label {
 }
 
 .reporting-assign > .ant-btn { justify-self: start; margin-bottom: 24px; }
+
+.reporting-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
+  gap: 16px;
+  margin: 16px 0;
+}
+
+.reporting-attention li { padding: 6px 0; border-bottom: 1px solid var(--divider); font-size: 13px; }

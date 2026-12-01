@@ -1,10 +1,12 @@
 """Run quarterly reporting on your own computer, without sign-in codes (ADR-019).
 
-    uv run python scripts/reporting_demo.py [--database PATH] [--fresh] [--no-build] [--no-open]
+    uv run python scripts/reporting_demo.py [--sample] [--database PATH] [--fresh] [--no-build]
+        [--no-open]
 
 It installs the web packages and downloads the latest research database if they are missing,
-picks free ports and opens the normal sign-in page. Entering one of the three demo addresses
-(staff, head of department, administrator) signs straight in; no code is sent or asked for.
+picks free ports and opens the normal sign-in page. Entering one of the four demo addresses
+(staff, head of department, dean, administrator) signs straight in; no code is sent or asked
+for. --sample adds made-up records, so the dashboard and reports have something to show.
 Press Ctrl+C to stop. Needs uv and Node 20.9 or later.
 
 SECURITY. Signing in without a code exists only here, never in the application, whose sign-in
@@ -14,7 +16,7 @@ form itself for the demo addresses; everything else it passes on untouched.
 * This folder is left out of the API and web container images, and the script refuses to run
   on Cloud Run.
 * The local server, the API and the web app listen on 127.0.0.1 only.
-* Only the three demo addresses skip the code. The sign-in form must come from this site
+* Only the four demo addresses skip the code. The sign-in form must come from this site
   (Origin checked), and requests under any other host name are refused.
 * Accounts and records live in git-ignored ``data/demo-*.sqlite`` files, separate from any
   other iHub data on the computer.
@@ -50,11 +52,15 @@ from pathlib import Path
 from ihub.auth.config import AuthConfig, parse_email_list, utc_now
 from ihub.auth.email_codes import EmailCodeService
 from ihub.auth.errors import AuthError
+from ihub.auth.models import Principal
+from ihub.auth.rbac import Role
 from ihub.auth.service import AuthService, SignInResult
 from ihub.auth.sqlite_store import SqliteAuthStore
 from ihub.auth.tokens import TokenService
-from ihub.reporting.factory import build_reporting_service
-from ihub.reporting.models import Assignment, UnitRole
+from ihub.reporting.factory import build_reporting_service, mart_units
+from ihub.reporting.models import Assignment, EntryKind, Period, UnitRole
+from ihub.reporting.service import ReportingService
+from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.settings import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -108,6 +114,13 @@ ACCOUNTS = (
         "Demo Head of Chemistry",
         UnitRole.HEAD,
         "approve or return them",
+    ),
+    Account(
+        "dean",
+        "dean@demo.example.org",
+        "Demo Dean of the School",
+        UnitRole.DEAN,
+        "see the school's dashboard and approve staffing",
     ),
     Account(
         "admin",
@@ -303,13 +316,115 @@ def seed(accounts: DemoAccounts, settings: Settings) -> None:
         token = accounts.sign_in(account.key).access_token
         principals[account.key] = accounts.service.principal(token)
         accounts.service.update_profile(principals[account.key], name=account.name)
-    department = next((u.unit_id for u in reporting.units() if u.name == DEPARTMENT), None)
+    department = next((u for u in reporting.units() if u.name == DEPARTMENT), None)
     if department is None:
         raise DemoError(f"The research database has no department called {DEPARTMENT}.")
     for account in ACCOUNTS:
         if account.role:
             user_id = principals[account.key].user_id
-            reporting.assign(principals[ADMIN.key], Assignment(user_id, department, account.role))
+            unit = department.school_id if account.role is UnitRole.DEAN else department.unit_id
+            reporting.assign(principals[ADMIN.key], Assignment(user_id, unit, account.role))
+
+
+# --- made-up records (--sample) ----------------------------------------------------------------
+
+_RANKS = ("professors", "senior_lecturers", "lecturers_phd", "lecturers_without_phd")
+
+
+def _sample_activity(department: str, number: int, later: bool) -> list[tuple[str, dict]]:
+    """Made-up records of one department's quarter; ``later`` quarters hold a little more."""
+    tag = f"Sample: {department}, {'later' if later else 'earlier'} quarter"
+    staffing = {
+        f"{rank}_{sex}": (number + index + (sex == "male")) % 5 + 1
+        for index, rank in enumerate(_RANKS)
+        for sex in ("female", "male")
+    }
+    staffing |= {
+        "technical_support": 3 + number,
+        "postdocs": number,
+        "phd_students": 4 + number,
+        "masters_students": 12 + 3 * number,
+    }
+    records: list[tuple[str, dict]] = [("staffing", staffing)]
+    for index in range(number + (3 if later else 1)):
+        title = f"{tag}: publication {index + 1}"
+        records.append(
+            ("publication", {"title": title, "publication_type": "journal_article", "year": 2026})
+        )
+    for index, status in enumerate(("ongoing", "ongoing", "completed")[: 2 + later]):
+        project = {
+            "title": f"{tag}: project {index + 1}",
+            "funding": ("self_generated", "external_collaborative")[index % 2],
+            "status": status,
+            "principal_investigator": "Sample investigator",
+            "end_date": "2026-03-31" if index == 0 else "2027-12-31",
+        }
+        records.append(("project", project))
+    for name, quantity, status in (
+        ("Sample balance", 4 + number, "functional"),
+        ("Sample centrifuge", 2, "needs_repair"),
+        ("Sample oven", 1, "not_functional"),
+    ):
+        item = {"name": name, "category": "equipment", "quantity": quantity, "status": status}
+        records.append(("equipment", item))
+    conference = {"title": f"{tag}: conference", "scope": "local", "role": "presented"}
+    records.append(("conference", conference))
+    records.append(("plan", {"description": f"{tag}: hold a departmental research seminar."}))
+    return records
+
+
+def sample(settings: Settings, period: Period) -> None:
+    """Approved, made-up records for three departments in ``period`` and the quarter before.
+
+    They are entered through the reporting service with stand-in people whose roles are removed
+    again afterwards. Does nothing if the demo already holds approved records.
+    """
+    names: dict[str, str] = {}
+    reporting = ReportingService(
+        SqliteReportingStore(settings.ihub_reporting_db_path),
+        mart_units(lambda: settings.ihub_duckdb_path, settings.ihub_reporting_school),
+        lambda _: True,
+        name_of=names.get,
+    )
+    admin = Principal("sample-admin", "sample@demo.invalid", Role.ADMIN)
+    if reporting.entries(admin):
+        return
+    staff, head, dean = (
+        Principal(f"sample-{key}", "sample@demo.invalid", Role.MEMBER)
+        for key in ("staff", "head", "dean")
+    )
+    departments = [u for u in reporting.units() if u.kind == "department"]
+    chosen = [u for u in departments if u.name == DEPARTMENT]
+    chosen += [u for u in departments if u.name != DEPARTMENT][:2]
+    for number, unit in enumerate(chosen):
+        roles = [
+            Assignment(staff.user_id, unit.unit_id, UnitRole.CONTRIBUTOR),
+            Assignment(head.user_id, unit.unit_id, UnitRole.HEAD),
+            Assignment(dean.user_id, unit.school_id, UnitRole.DEAN),
+        ]
+        for role in roles:
+            reporting.assign(admin, role)
+        for when, later in ((period.previous(), False), (period, True)):
+            if when is None:
+                continue
+            for kind, data in _sample_activity(unit.name, number, later):
+                author, reviewer = (head, dean) if kind == "staffing" else (staff, head)
+                entry = reporting.create(
+                    author,
+                    period=when,
+                    department_id=unit.unit_id,
+                    kind=EntryKind(kind),
+                    data=data,
+                )
+                sent = reporting.submit(author, entry.entry_id, version=entry.version)
+                reporting.review(reviewer, sent.entry_id, version=sent.version, approve=True)
+        for role in roles:
+            reporting.unassign(admin, role)
+
+
+def this_quarter() -> Period:
+    today = utc_now()
+    return Period(today.year, (today.month - 1) // 3 + 1)
 
 
 # --- the local server in front of the web app --------------------------------------------------
@@ -459,7 +574,9 @@ def _wait_for(url: str, process: subprocess.Popen, log: Path, seconds: int = 90)
     raise DemoError(f"A server did not start. See {log}")
 
 
-def run(database: Path, *, fresh: bool, build: bool, open_browser: bool) -> None:
+def run(
+    database: Path, *, fresh: bool, build: bool, open_browser: bool, samples: bool = False
+) -> None:
     node, npm = shutil.which("node"), shutil.which("npm")
     if not (node and npm):
         raise DemoError("Install Node 20.9 or later (https://nodejs.org), then run this again.")
@@ -485,6 +602,8 @@ def run(database: Path, *, fresh: bool, build: bool, open_browser: bool) -> None
     settings = demo_settings(env)
     accounts = DemoAccounts(settings)
     seed(accounts, settings)
+    if samples:
+        sample(settings, this_quarter())
 
     processes: list[subprocess.Popen] = []
     front: ThreadingHTTPServer | None = None
@@ -530,6 +649,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--database", type=Path, help="the research database to use")
     parser.add_argument("--fresh", action="store_true", help="delete the demo records first")
+    parser.add_argument("--sample", action="store_true", help="add made-up records")
     parser.add_argument("--no-build", action="store_true", help="reuse the last web build")
     parser.add_argument("--no-open", action="store_true", help="do not open the browser")
     args = parser.parse_args()
@@ -540,6 +660,7 @@ def main() -> int:
             fresh=args.fresh,
             build=not args.no_build,
             open_browser=not args.no_open,
+            samples=args.sample,
         )
     except DemoError as error:
         print(f"\n{error}", file=sys.stderr)

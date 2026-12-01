@@ -16,6 +16,7 @@ The university's quarterly research form also asks each department for its staff
 4. **Copy from last quarter.** Staffing and equipment change slowly, so last quarter's *approved* records can be copied as drafts, to be checked, submitted and approved again.
 5. **Same rules as every record** (ADR-019): private SQLite storage, never on Cloud Run, append-only audit, locking, one record for each item and quarter.
 6. **Still not collected:** grants, patents and amounts of money.
+7. **The dashboard counts approved records only**, compared with the quarter before. It is for heads of department (their department), the dean (the school) and holders of `reporting:overview`. An activity reported by two departments counts once for the school. Departments are listed, not ranked, and no individual is measured.
 
 ## Consequences
 

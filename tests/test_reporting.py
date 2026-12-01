@@ -35,6 +35,7 @@ from ihub.reporting.service import DuplicateActivityError, ReportingService
 from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.reporting.store import EntryQuery
 from ihub.reporting.suggestions import Suggestion, mart_publication_finder, same_person
+from ihub.reporting.summary import last_day, summarise
 from ihub.settings import Settings
 from tests.auth_helpers import ADMIN, STAFF, make_harness
 
@@ -804,3 +805,110 @@ def test_copying_over_the_api(api) -> None:
         staff.post("/api/reporting/copy-previous", json={**body, "kind": "staffing"}).status_code
         == 403
     )
+
+
+# --- the quarter's figures (ADR-020) -------------------------------------------------------------
+
+
+def _record(world: World, kind, data, *, period=Q4, department=CHEM, approve=True):
+    who, head = (world.author, world.head)
+    if department is PHYS:
+        who, head = world.physicist, world.other_head
+    if kind is EntryKind.STAFFING:
+        who, head = head, world.dean
+    entry = world.service.create(
+        who, period=period, department_id=department.unit_id, kind=kind, data=data
+    )
+    sent = world.service.submit(who, entry.entry_id, version=entry.version)
+    if approve:
+        world.service.review(head, sent.entry_id, version=sent.version, approve=True)
+    return sent
+
+
+PROJECT = {
+    "title": "Late study",
+    "funding": "self_generated",
+    "status": "ongoing",
+    "principal_investigator": "P",
+    "end_date": "2026-06-30",
+}
+
+
+def test_only_approved_records_are_counted_and_compared(world: World) -> None:
+    _record(world, EntryKind.PUBLICATION, PAPER)
+    _record(world, EntryKind.PUBLICATION, {**PAPER, "doi": "10.1000/old"}, period=Period(2026, 3))
+    _record(world, EntryKind.COLLABORATION, {"partner": "Waiting partner"}, approve=False)
+    world.create(kind=EntryKind.OUTREACH, data={"title": "A draft"})
+    figures = summarise(world.service.quarter(world.dean, Q4))
+    activity = {row["kind"]: (row["current"], row["previous"]) for row in figures["activity"]}
+    assert activity["publication"] == (1, 1)
+    assert activity["collaboration"] == (0, 0) and activity["outreach"] == (0, 0)
+    assert figures["waiting"] == 1
+
+
+def test_a_shared_activity_counts_once_for_the_school(world: World) -> None:
+    _record(world, EntryKind.PUBLICATION, PAPER)
+    _record(world, EntryKind.PUBLICATION, PAPER, department=PHYS)
+    figures = summarise(world.service.quarter(world.dean, Q4))
+    assert figures["activity"][0]["current"] == 1
+    assert [d["counts"]["publication"] for d in figures["departments"]] == [1, 1]
+
+
+def test_staffing_is_added_up_and_missing_is_not_zero(world: World) -> None:
+    empty = summarise(world.service.quarter(world.dean, Q4))
+    assert empty["staffing"] is None and empty["departments"][0]["staffing"] is None
+    assert empty["attention"]["no_staffing"] == [CHEM.name, PHYS.name]
+    numbers = {**STAFFING, "phd_students": 3, "masters_students": 13}
+    _record(world, EntryKind.STAFFING, numbers)
+    figures = summarise(world.service.quarter(world.dean, Q4))
+    assert figures["staffing"]["academic"] == 8 and figures["staffing"]["female"] == 4
+    assert figures["staffing"]["students_per_academic"] == 2.0
+    assert figures["staffing"]["departments_reporting"] == 1
+    assert figures["attention"]["no_staffing"] == [PHYS.name]
+    nobody = {name: 0 for name in STAFFING}
+    _record(world, EntryKind.STAFFING, nobody, department=PHYS)
+    physics = summarise(world.service.quarter(world.other_head, Q4))
+    assert physics["staffing"]["students_per_academic"] is None  # no division by zero
+
+
+def test_overdue_projects_and_equipment_out_of_use_need_attention(world: World) -> None:
+    _record(world, EntryKind.PROJECT, PROJECT)
+    _record(world, EntryKind.PROJECT, {**PROJECT, "title": "On time", "end_date": "2026-12-31"})
+    _record(world, EntryKind.EQUIPMENT, MICROSCOPE)
+    _record(
+        world,
+        EntryKind.EQUIPMENT,
+        {**MICROSCOPE, "name": "Oven", "quantity": 2, "status": "not_functional"},
+    )
+    figures = summarise(world.service.quarter(world.head, Q4))
+    assert [p["title"] for p in figures["attention"]["overdue_projects"]] == ["Late study"]
+    assert [e["name"] for e in figures["attention"]["equipment_down"]] == ["Oven"]
+    assert figures["equipment"]["functional"] == 4 and figures["equipment"]["not_functional"] == 2
+    assert last_day(Period(2026, 1)).isoformat() == "2026-03-31"
+    assert last_day(Q4).isoformat() == "2026-12-31"
+
+
+def test_each_person_sees_only_their_departments_figures(world: World) -> None:
+    _record(world, EntryKind.PUBLICATION, PAPER)
+    names = lambda who: [u.name for u in world.service.quarter(who, Q4).departments]  # noqa: E731
+    assert names(world.dean) == names(world.executive) == [CHEM.name, PHYS.name]
+    assert names(world.head) == [CHEM.name]
+    assert summarise(world.service.quarter(world.other_head, Q4))["activity"][0]["current"] == 0
+    for who, department in (
+        (world.author, None),
+        (world.outsider, None),
+        (world.head, PHYS.unit_id),
+        (world.dean, "unza/nas/unknown"),
+    ):
+        with pytest.raises(PermissionDeniedError):
+            world.service.quarter(who, Q4, department)
+
+
+def test_the_figures_over_the_api(api) -> None:
+    _, admin, staff, _ = api
+    assert admin.get("/api/reporting/me").json()["can_view_figures"] is True
+    assert staff.get("/api/reporting/me").json()["can_view_figures"] is False
+    query = {"year": 2026, "quarter": 4}
+    assert staff.get("/api/reporting/summary", params=query).status_code == 403
+    body = admin.get("/api/reporting/summary", params=query).json()
+    assert body["previous"] == {"year": 2026, "quarter": 3} and body["staffing"] is None
