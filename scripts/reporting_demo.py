@@ -18,6 +18,10 @@ form itself for the demo addresses; everything else it passes on untouched.
   (Origin checked), and requests under any other host name are refused.
 * Accounts and records live in git-ignored ``data/demo-*.sqlite`` files, separate from any
   other iHub data on the computer.
+
+TEMPORARY. Once sign-in by email code works for the team, remove the shortcut: ``front_server``
+and ``DemoAccounts.sign_in`` for the web page, their tests, and the notes in README.md and
+ADR-019.
 """
 
 from __future__ import annotations

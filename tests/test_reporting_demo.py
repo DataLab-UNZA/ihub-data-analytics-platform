@@ -6,6 +6,7 @@ developer's own computer.
 
 import http.client
 import importlib.util
+import re
 import shutil
 import sys
 import threading
@@ -18,7 +19,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ihub.api.app import create_app
+from ihub.auth.factory import build_auth_service
+from ihub.mail.registry import register_transport
 from ihub.reporting.factory import build_reporting_service
+from ihub.settings import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
@@ -199,6 +203,62 @@ def test_the_demo_can_never_be_deployed(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("K_SERVICE", "ihub-app")
     with pytest.raises(demo.DemoError):
         demo.refuse_deployments()
+
+
+def test_nothing_copied_into_an_image_can_hold_the_demo() -> None:
+    """Dockerfile.api names what it copies; the web image is built from web/ only."""
+    copied = [
+        line.split()[1:-1]
+        for line in (ROOT / "Dockerfile.api").read_text().splitlines()
+        if line.startswith("COPY ") and "--from=" not in line
+    ]
+    sources = {source for line in copied for source in line}
+    assert sources == {"pyproject.toml", "uv.lock", "README.md", "src", "data"}
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
+    assert re.search(r'/web:\$REF" web$', deploy, re.MULTILINE)  # built from web/ only
+    assert not list((ROOT / "web" / "src").rglob("*reporting_demo*"))
+    for folder in ("src", "web/src", "deploy", ".github"):
+        for path in (ROOT / folder).rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                assert "demo.example.org" not in text, path
+
+
+def test_a_real_deployment_gives_the_demo_emails_nothing_without_a_code(
+    insights_db: Path, tmp_path: Path
+) -> None:
+    """As deployed (production, any domain), a demo address is an ordinary address: it is sent
+    a code, which nobody can receive at the reserved domain example.org, no wrong code works,
+    and no account is made."""
+    mail = []
+
+    class Recording:
+        def send(self, message) -> None:
+            mail.append(message.get_content())
+
+    register_transport("demo-test", lambda settings: Recording())
+    auth = build_auth_service(
+        Settings(
+            _env_file=None,
+            ihub_env="production",
+            ihub_allow_ephemeral_auth=True,
+            ihub_auth_secret="x" * 40,
+            ihub_allowed_email_domain="*",
+            ihub_mail_transport="demo-test",
+            ihub_auth_db_path=tmp_path / "live.sqlite",
+        )
+    )
+    client = TestClient(
+        create_app(lambda: insights_db, auth_service=lambda: auth, require_sign_in=True)
+    )
+    for account in demo.ACCOUNTS:
+        asked = client.post("/api/auth/email/request", json={"email": account.email})
+        assert asked.status_code == 202 and "token" not in asked.text
+        sent = re.search(r"\d{6}", mail[-1]).group()
+        guess = {"email": account.email, "code": "000000" if sent != "000000" else "111111"}
+        refused = client.post("/api/auth/email/verify", json=guess)
+        assert refused.status_code == 400 and "token" not in refused.text
+    assert auth.list_users() == []
 
 
 def test_the_demo_uses_its_own_files_and_the_chosen_ports(tmp_path: Path) -> None:

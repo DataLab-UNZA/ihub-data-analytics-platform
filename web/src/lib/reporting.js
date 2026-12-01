@@ -1,39 +1,11 @@
-/** Pure helpers for the quarterly reporting screens: money, form values and quarters. */
+/** Pure helpers for the quarterly reporting screens: form values and quarters. */
 import { kindOf } from '@/config/reporting';
-
-const AMOUNT = /^(\d{1,12})(?:\.(\d{1,2}))?$/;
-
-/**
- * "1,250.5" -> 125050 (minor units), worked out on the digits so no amount passes through
- * floating point. Returns null when the text is not an amount.
- */
-export function toMinor(text) {
-  const match = AMOUNT.exec(String(text ?? '').replace(/[\s,]/g, ''));
-  if (!match) return null;
-  return Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
-}
-
-/** 125050 -> "1250.50". */
-export function fromMinor(minor) {
-  const digits = String(minor).padStart(3, '0');
-  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
-}
-
-export function formatMoney(money) {
-  const [whole, cents] = fromMinor(money.amount_minor).split('.');
-  return `${money.currency} ${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`;
-}
 
 /** Form values for a record being edited (or a new one, from `data` defaults). */
 export function toForm(kind, data = {}) {
   const values = {};
   for (const field of kindOf(kind).fields) {
-    const value = data[field.name];
-    if (field.type === 'money') {
-      values[field.name] = { currency: value?.currency ?? 'ZMW', amount: value ? fromMinor(value.amount_minor) : '' };
-    } else {
-      values[field.name] = value ?? (field.type === 'select' ? undefined : '');
-    }
+    values[field.name] = data[field.name] ?? (field.type === 'select' ? undefined : '');
   }
   return values;
 }
@@ -43,9 +15,7 @@ export function toData(kind, values) {
   const data = {};
   for (const field of kindOf(kind).fields) {
     const value = values[field.name];
-    if (field.type === 'money') {
-      if (value?.amount?.trim()) data[field.name] = { currency: value.currency, amount_minor: toMinor(value.amount) };
-    } else if (field.type === 'year') {
+    if (field.type === 'year') {
       data[field.name] = Number(value);
     } else if (typeof value === 'string' ? value.trim() : value !== undefined && value !== null) {
       data[field.name] = typeof value === 'string' ? value.trim() : value;
@@ -60,7 +30,6 @@ export function describe(kind, data) {
     .fields.filter((field) => data[field.name] !== undefined && data[field.name] !== null && data[field.name] !== '')
     .map((field) => {
       const value = data[field.name];
-      if (field.type === 'money') return [field.label, formatMoney(value)];
       if (field.type === 'select') return [field.label, field.options.find((o) => o.value === value)?.label ?? value];
       return [field.label, String(value)];
     });

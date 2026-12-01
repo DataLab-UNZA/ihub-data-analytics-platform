@@ -1,17 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Alert, App, Button, Form, Input, Modal, Select, Space } from 'antd';
+import { Alert, App, Button, Form, Input, Modal, Select } from 'antd';
 import { bff } from '@/components/features/explore/client';
-import { CURRENCIES, KINDS, kindOf } from '@/config/reporting';
-import { toData, toForm, toMinor } from '@/lib/reporting';
-
-const amountRule = {
-  validator: (_, value) =>
-    !value?.trim() || toMinor(value) !== null
-      ? Promise.resolve()
-      : Promise.reject(new Error('Enter an amount such as 50000 or 50,000.50')),
-};
+import { KINDS, kindOf } from '@/config/reporting';
+import { toData, toForm } from '@/lib/reporting';
 
 const linkRule = { pattern: /^https?:\/\/\S+$/, message: 'A link starts with http:// or https://' };
 
@@ -26,20 +19,6 @@ const yearRule = {
 
 function Field({ field }) {
   const required = field.required ? [{ required: true, whitespace: field.type !== 'select', message: `${field.label} is needed` }] : [];
-  if (field.type === 'money') {
-    return (
-      <Form.Item label={field.label}>
-        <Space.Compact block>
-          <Form.Item name={[field.name, 'currency']} noStyle>
-            <Select className="reporting-currency" aria-label={`${field.label}: currency`} options={CURRENCIES.map((c) => ({ value: c, label: c }))} />
-          </Form.Item>
-          <Form.Item name={[field.name, 'amount']} noStyle rules={[amountRule]}>
-            <Input inputMode="decimal" placeholder="Leave blank if unknown" aria-label={`${field.label}: amount`} />
-          </Form.Item>
-        </Space.Compact>
-      </Form.Item>
-    );
-  }
   const rules = [...required, ...(field.type === 'url' ? [linkRule] : []), ...(field.type === 'year' ? [yearRule] : [])];
   let control = <Input maxLength={field.max} />;
   if (field.type === 'select') control = <Select options={field.options} placeholder="Choose one" />;

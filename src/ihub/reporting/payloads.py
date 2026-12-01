@@ -1,9 +1,9 @@
 """The validated shape of each kind of activity, and how duplicates are recognised.
 
 Every field is allow-listed (unknown fields are refused), text is length-limited and stripped
-of control characters, links must be web addresses, and money keeps its original currency as a
-whole number of minor units (ngwee, cents), so no amount is ever a floating-point number.
-Text is stored as written; anything that renders or exports it must escape it.
+of control characters, and links must be web addresses. Grants, patents and amounts of money
+are not collected (ADR-019). Text is stored as written; anything that renders or exports it
+must escape it.
 """
 
 from __future__ import annotations
@@ -17,14 +17,6 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from ihub.reporting.models import EntryKind
-
-
-class Currency(StrEnum):
-    ZMW = "ZMW"
-    USD = "USD"
-    EUR = "EUR"
-    GBP = "GBP"
-    CAD = "CAD"
 
 
 class PublicationType(StrEnum):
@@ -48,12 +40,6 @@ class ProjectStatus(StrEnum):
     SUSPENDED = "suspended"
 
 
-class GrantOutcome(StrEnum):
-    SUBMITTED = "submitted"  # submitted or under review
-    AWARDED = "awarded"
-    NOT_AWARDED = "not_awarded"
-
-
 class ConferenceScope(StrEnum):
     LOCAL = "local"
     INTERNATIONAL = "international"
@@ -67,7 +53,6 @@ class ConferenceRole(StrEnum):
 
 class InnovationType(StrEnum):
     INNOVATION = "innovation"
-    PATENT = "patent"
     PRODUCT = "product"
     SERVICE = "service"
 
@@ -110,13 +95,6 @@ class _Payload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Money(_Payload):
-    """An amount in its original currency, in minor units (K50,000.00 is 5000000)."""
-
-    currency: Currency
-    amount_minor: int = Field(ge=0, le=10**14, strict=True)
-
-
 class Publication(_Payload):
     title: Title
     publication_type: PublicationType
@@ -143,25 +121,6 @@ class Project(_Dated):
     status: ProjectStatus
     principal_investigator: Name
     co_investigators: ShortText = ""
-    funder: ShortText = ""
-    total_value: Money | None = None
-    school_allocation: Money | None = None
-
-    @model_validator(mode="after")
-    def _allocation_within_total(self) -> Project:
-        total, share = self.total_value, self.school_allocation
-        comparable = total and share and total.currency == share.currency
-        if comparable and share.amount_minor > total.amount_minor:
-            raise ValueError("The school's allocation is larger than the total value.")
-        return self
-
-
-class Grant(_Payload):
-    title: Title
-    funder: Name
-    outcome: GrantOutcome
-    amount: Money | None = None
-    notes: LongText = ""
 
 
 class Conference(_Dated):
@@ -196,7 +155,6 @@ class Plan(_Payload):
 PAYLOADS: dict[EntryKind, type[_Payload]] = {
     EntryKind.PUBLICATION: Publication,
     EntryKind.PROJECT: Project,
-    EntryKind.GRANT: Grant,
     EntryKind.CONFERENCE: Conference,
     EntryKind.COLLABORATION: Collaboration,
     EntryKind.INNOVATION: Innovation,
@@ -218,17 +176,15 @@ def _words(text: str) -> str:
 def dedupe_key(payload: _Payload) -> str | None:
     """A key shared by two entries describing the same activity, or None if it cannot be told.
 
-    A publication is recognised by its DOI, else its title; a project by its title; a grant by
-    title and funder; a conference by title and start date. Notes, plans and the like are never
-    treated as duplicates.
+    A publication is recognised by its DOI, else its title; a project by its title; a
+    conference by title and start date. Notes, plans and the like are never treated as
+    duplicates.
     """
     match payload:
         case Publication(doi=str(doi)):
             return f"doi:{doi}"
         case Publication() | Project():
             return f"title:{_words(payload.title)}"
-        case Grant():
-            return f"grant:{_words(payload.title)}:{_words(payload.funder)}"
         case Conference():
             return f"conference:{_words(payload.title)}:{payload.start_date or ''}"
         case _:

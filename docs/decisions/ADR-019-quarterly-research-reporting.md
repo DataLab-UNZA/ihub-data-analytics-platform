@@ -8,18 +8,27 @@
 
 Schools compile a quarterly research report by hand from departmental Word and PowerPoint files. Sample files for one school show the cost: reporting periods and totals disagree within and between files, and the same paper is listed more than once. Yet most listed publications are already in the research data (22 of 28 checked against the 30 November release).
 
-`CLAUDE.md` leaves grants and patents out of iteration 1 and requires a recorded decision before storing sensitive data. Reporting needs data that people write, which the research database cannot hold: it is rebuilt weekly and published.
+`CLAUDE.md` leaves grants and patents out of iteration 1 and requires a recorded decision before storing sensitive data (see the check below). Reporting needs data that people write, which the research database cannot hold: it is rebuilt weekly and published.
 
 ## Decision
 
-1. **Scope.** Quarterly reporting is added to iteration 1: publications, projects, grants, conferences, collaborations, innovations, community outreach and next-quarter plans. Staffing levels and laboratory equipment follow in a later change. This changes the iteration 1 exclusion of grants and patents, for reporting only. The pilot is the School of Natural and Applied Sciences.
+1. **Scope.** Quarterly reporting is added to iteration 1: publications, projects, conferences, collaborations, innovations, community outreach and next-quarter plans. Staffing levels and laboratory equipment follow in a later change. **Grants, patents and amounts of money are not collected**: `CLAUDE.md` leaves them out of iteration 1, and adding them needs Lighton Phiri's written confirmation and a change to this record. A project records only whether it is internally funded, externally funded or self-generated. The pilot is the School of Natural and Applied Sciences.
 2. **Staff enter, departments approve.** Nothing is read from uploaded documents: the existing files are too inconsistent to parse reliably. A record moves from draft to submitted, then approved, or returned with a note. The school's dean locks a quarter.
 3. **Roles are per unit.** An administrator assigns people as contributor or head of a department, or dean of a school (`ihub.reporting`). The person is taken from the verified token, never from a request. Authors change only their own drafts and returned records; nobody approves their own; drafts are private; a record a person may not see is reported as missing. Two permissions are added: `reporting:overview` (executive, admin: read submitted records everywhere) and `reporting:manage` (admin: assignments, locking, audit log).
-4. **One activity, one record.** A publication (by DOI, else title), project (title), grant (title and funder) or conference (title and date) can appear once per department and quarter, enforced by a unique index. A colleague joins the existing record instead. The same activity in two departments is two records, so one department's entry never reveals another's; school totals will count it once.
-5. **Money** keeps its original currency as whole minor units. Conversion to one currency is a later, separate decision.
-6. **Every change is audited** (actor, action, values before and after), in the same transaction as the change. The audit table refuses updates and deletes.
-7. **Storage: SQLite behind an interface, for now.** The service depends on `ReportingStore`; `SqliteReportingStore` is for development and demonstrations. **PostgreSQL replaces it in the next iteration, before any real submission is collected.** The module is off unless `IHUB_REPORTING_ENABLED=true`, and must stay off on Cloud Run, whose disk is temporary (see [ADR-018](ADR-018-local-account-store.md)).
-8. **Reporting data is private.** It never goes into `ihub.duckdb`, a release asset, the repository or a log.
+4. **One activity, one record.** A publication (by DOI, else title), project (title) or conference (title and date) can appear once per department and quarter, enforced by a unique index. A colleague joins the existing record instead. The same activity in two departments is two records, so one department's entry never reveals another's; school totals will count it once.
+5. **Every change is audited** (actor, action, values before and after), in the same transaction as the change. The audit table refuses updates and deletes.
+6. **Storage: SQLite behind an interface, for now.** The service depends on `ReportingStore`; `SqliteReportingStore` is for development and demonstrations. **PostgreSQL replaces it in the next iteration, before any real submission is collected.** The module is off unless `IHUB_REPORTING_ENABLED=true`, and does not start on Cloud Run even then, because the disk there is temporary (see [ADR-018](ADR-018-local-account-store.md)).
+7. **Reporting data is private.** It never goes into `ihub.duckdb`, a release asset, the repository or a log.
+
+## Checked against `CLAUDE.md`
+
+| Rule | How this decision meets it |
+|---|---|
+| Leave out grants and patents | Not collected: no such record, field or amount |
+| Leave out individual staff rankings, benchmarking and field-weighted metrics | None are produced |
+| Leave out user accounts and editable profiles | No new accounts or profiles: sign-in is as in ADR-010 and ADR-018 |
+| Sensitive data is never published or logged, and has private storage and access control, recorded first | Points 3, 6 and 7 |
+| Iteration 1 is research information from four sources | **An addition:** records typed by staff are a new kind of input, approved by Lighton Phiri as reported by Joshua Mvula |
 
 ## Consequences
 
@@ -29,7 +38,7 @@ Schools compile a quarterly research report by hand from departmental Word and P
 - Staff screens suggest publications of the reporting year whose UNZA author name matches the signed-in person's profile name, or that match a title or DOI search. A name is not proof of identity, so the person chooses what to add, and confirms the quarter (the research data records only the year).
 - Each person is limited to 60 changes a minute, counted in memory, which suits the single instance.
 - Reviewers and administrators see the name of the person who entered a record; user ids are not sent with records.
-- So that the team can try each level easily until sign-in by email is working again, `scripts/reporting_demo.py` lets three demo addresses sign in without a code. This is deliberately outside the application, whose sign-in ([ADR-010](ADR-010-token-authentication-and-rbac.md)) is unchanged: a local server in front of the web app answers the sign-in form for those addresses only. It listens on 127.0.0.1, checks where requests come from, refuses to run on Cloud Run and is left out of the container images. It is temporary.
+- So that the team can try each level easily until sign-in by email is working again, `scripts/reporting_demo.py` lets three demo addresses sign in without a code. This is deliberately outside the application, whose sign-in ([ADR-010](ADR-010-token-authentication-and-rbac.md)) is unchanged: a local server in front of the web app answers the sign-in form for those addresses only. It listens on 127.0.0.1, checks where requests come from, refuses to run on Cloud Run and is left out of the container images. It is temporary: it is removed once sign-in by email code works for the team.
 - Not yet built: staffing and equipment, dashboard and document export.
 - Before real data: PostgreSQL, backups, and UNZA's confirmation under the Data Protection Act, 2021 ([ADR-009](ADR-009-user-store-and-staff-data.md)).
 

@@ -130,7 +130,7 @@ The first run installs the web packages and downloads the latest research databa
 
 To switch, sign out and enter another. Free ports are picked automatically, so other servers can stay running. Press Ctrl+C to stop; `--fresh` deletes the demo records and `--database PATH` uses another database.
 
-Signing in without a code exists only in this local script, for these three addresses. The application's sign-in is unchanged, and the script is never deployed.
+Signing in without a code exists only in this local script, for these three addresses. The application's sign-in is unchanged, and the script is never deployed. This shortcut is temporary: remove it once sign-in by email code works for the team.
 
 ### Trying a connector against its live source
 

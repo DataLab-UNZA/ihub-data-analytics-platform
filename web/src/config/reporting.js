@@ -1,10 +1,9 @@
 /**
  * What staff can report, and the form for each kind. The API validates every value again
  * (src/ihub/reporting/payloads.py); keep the names and choices the same as there.
+ * Grants, patents and amounts of money are not collected (ADR-019).
  */
 const choices = (pairs) => pairs.map(([value, label]) => ({ value, label }));
-
-export const CURRENCIES = ['ZMW', 'USD', 'EUR', 'GBP', 'CAD'];
 
 export const PUBLICATION_TYPES = choices([
   ['journal_article', 'Journal article'],
@@ -64,31 +63,7 @@ export const KINDS = [
       },
       { name: 'principal_investigator', label: 'Principal investigator', type: 'text', required: true, max: 300 },
       { name: 'co_investigators', label: 'Co-investigators', type: 'text', max: 300 },
-      { name: 'funder', label: 'Funder', type: 'text', max: 300 },
-      { name: 'total_value', label: 'Total project value', type: 'money' },
-      { name: 'school_allocation', label: "School's share", type: 'money' },
       ...dates,
-    ],
-  },
-  {
-    value: 'grant',
-    label: 'Grant application',
-    fields: [
-      title('Grant or call title'),
-      { name: 'funder', label: 'Funder', type: 'text', required: true, max: 300 },
-      {
-        name: 'outcome',
-        label: 'Outcome',
-        type: 'select',
-        required: true,
-        options: choices([
-          ['submitted', 'Submitted or under review'],
-          ['awarded', 'Awarded'],
-          ['not_awarded', 'Not awarded'],
-        ]),
-      },
-      { name: 'amount', label: 'Amount', type: 'money' },
-      { name: 'notes', label: 'Notes', type: 'long' },
     ],
   },
   {
@@ -129,7 +104,7 @@ export const KINDS = [
   },
   {
     value: 'innovation',
-    label: 'Innovation or patent',
+    label: 'Innovation',
     fields: [
       title(),
       {
@@ -139,7 +114,6 @@ export const KINDS = [
         required: true,
         options: choices([
           ['innovation', 'Innovation'],
-          ['patent', 'Patent'],
           ['product', 'Product'],
           ['service', 'Service'],
         ]),
