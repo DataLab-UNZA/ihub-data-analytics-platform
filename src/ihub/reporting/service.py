@@ -1,0 +1,398 @@
+"""The rules of quarterly reporting: the only entry point the routes use.
+
+Who may do what is decided here from the signed-in :class:`Principal` and the assignments in
+the store, never from anything the request claims:
+
+* a **contributor** or **head** of a department creates entries in it; only the author changes,
+  submits or deletes an entry, and only while it is a draft or was returned;
+* the department's **head**, or the school's **dean**, approves or returns a submitted entry,
+  never their own;
+* people see the entries they wrote or joined, plus the submitted, returned and approved
+  entries of the units they review; drafts are private to their authors;
+* the school's **dean** or a reporting administrator locks a quarter, after which nothing in it
+  changes.
+
+A record the person may not see is reported as missing, so ids cannot be probed.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import ValidationError
+
+from ihub.auth.errors import (
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+    PermissionDeniedError,
+)
+from ihub.auth.models import Principal
+from ihub.auth.rbac import Permission
+from ihub.reporting import payloads
+from ihub.reporting.models import (
+    EDITABLE,
+    Assignment,
+    AuditEvent,
+    Entry,
+    EntryKind,
+    EntryStatus,
+    Period,
+    PeriodStatus,
+    Unit,
+    UnitRole,
+)
+from ihub.reporting.store import DuplicateEntryError, EntryQuery, ReportingStore
+
+#: Returns the units that report: the pilot school and its departments.
+UnitDirectory = Callable[[], list[Unit]]
+MAX_NOTE = 2000
+
+
+class DuplicateActivityError(ConflictError):
+    """The activity is already reported in this department and quarter."""
+
+    def __init__(self, existing_id: str | None) -> None:
+        super().__init__(
+            "This activity is already reported by your department for this quarter. "
+            "Add yourself to that record instead of entering it again."
+        )
+        self.existing_id = existing_id
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _snapshot(entry: Entry) -> dict[str, Any]:
+    """The audited values of an entry."""
+    return {
+        "status": entry.status.value,
+        "version": entry.version,
+        "data": entry.data,
+        "review_note": entry.review_note,
+    }
+
+
+def _validated(kind: EntryKind, data: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """The cleaned, JSON-ready values of an activity and its duplicate key."""
+    try:
+        payload = payloads.parse(kind, data)
+    except ValidationError as error:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in item['loc']) or 'entry'}: {item['msg']}"
+            for item in error.errors()[:5]
+        )
+        raise InvalidRequestError(problems, reason="invalid_entry") from None
+    return payload.model_dump(mode="json"), payloads.dedupe_key(payload)
+
+
+class ReportingService:
+    def __init__(
+        self,
+        store: ReportingStore,
+        units: UnitDirectory,
+        user_exists: Callable[[str], bool],
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
+        self._store = store
+        self._units = units
+        self._user_exists = user_exists
+        self._clock = clock
+
+    # units and roles -----------------------------------------------------------------------
+
+    def units(self) -> list[Unit]:
+        return self._units()
+
+    def _unit(self, unit_id: str) -> Unit:
+        for unit in self._units():
+            if unit.unit_id == unit_id:
+                return unit
+        raise InvalidRequestError("That department or school does not report here.", reason="unit")
+
+    def assignments_of(self, principal: Principal) -> list[Assignment]:
+        return self._store.assignments_of(principal.user_id)
+
+    def _held(self, principal: Principal, *roles: UnitRole) -> set[str]:
+        """The unit ids in which the person holds one of ``roles``."""
+        return {a.unit_id for a in self.assignments_of(principal) if a.role in roles}
+
+    def _reviews(self, principal: Principal, entry: Entry) -> bool:
+        return entry.department_id in self._held(principal, UnitRole.HEAD) or (
+            entry.school_id in self._held(principal, UnitRole.DEAN)
+        )
+
+    def _can_see(self, principal: Principal, entry: Entry) -> bool:
+        if principal.user_id in {entry.author_id, *entry.contributors}:
+            return True
+        if entry.status is EntryStatus.DRAFT:
+            return False
+        return self._reviews(principal, entry) or principal.has(Permission.REPORTING_OVERVIEW)
+
+    def _event(
+        self,
+        principal: Principal,
+        action: str,
+        entity_type: str,
+        entity_id: str,
+        before: dict[str, Any] | None = None,
+        after: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        return AuditEvent(
+            self._clock(), principal.user_id, action, entity_type, entity_id, before, after
+        )
+
+    def _require_open(self, school_id: str, period: Period) -> None:
+        if self._store.period_status(school_id, period) is PeriodStatus.LOCKED:
+            raise ConflictError(
+                f"Quarter {period.quarter} of {period.year} is locked: nothing in it can change."
+            )
+
+    # entries ---------------------------------------------------------------------------------
+
+    def entry(self, principal: Principal, entry_id: str) -> Entry:
+        found = self._store.get_entry(entry_id)
+        if found is None or not self._can_see(principal, found):
+            raise NotFoundError("That record does not exist.")
+        return found
+
+    def entries(
+        self,
+        principal: Principal,
+        *,
+        period: Period | None = None,
+        status: EntryStatus | None = None,
+        department_id: str | None = None,
+        mine: bool = False,
+    ) -> list[Entry]:
+        everything = principal.has(Permission.REPORTING_OVERVIEW)
+        query = EntryQuery(
+            mine_of=principal.user_id,
+            departments=() if mine else self._held(principal, UnitRole.HEAD),
+            schools=() if mine else self._held(principal, UnitRole.DEAN),
+            everything=everything and not mine,
+            period=period,
+            status=status,
+            department_id=department_id,
+        )
+        return self._store.list_entries(query)
+
+    def create(
+        self,
+        principal: Principal,
+        *,
+        period: Period,
+        department_id: str,
+        kind: EntryKind,
+        data: dict[str, Any],
+    ) -> Entry:
+        if department_id not in self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
+            raise PermissionDeniedError("You can only report for a department you belong to.")
+        unit = self._unit(department_id)
+        self._require_open(unit.school_id, period)
+        values, key = _validated(kind, data)
+        if key:
+            self._refuse_duplicate(period, department_id, kind, key)
+        now = self._clock()
+        entry = Entry(
+            entry_id=uuid.uuid4().hex,
+            period=period,
+            school_id=unit.school_id,
+            department_id=department_id,
+            kind=kind,
+            status=EntryStatus.DRAFT,
+            author_id=principal.user_id,
+            data=values,
+            dedupe_key=key,
+            created_at=now,
+            updated_at=now,
+        )
+        event = self._event(principal, "CREATE", "entry", entry.entry_id, after=_snapshot(entry))
+        try:
+            self._store.add_entry(entry, event)
+        except DuplicateEntryError:  # a colleague saved the same thing a moment ago
+            self._refuse_duplicate(period, department_id, kind, key or "")
+            raise DuplicateActivityError(None) from None
+        return entry
+
+    def _refuse_duplicate(
+        self, period: Period, department_id: str, kind: EntryKind, key: str, own: str = ""
+    ) -> None:
+        existing = self._store.find_duplicate(period, department_id, kind.value, key)
+        if existing is not None and existing.entry_id != own:
+            raise DuplicateActivityError(existing.entry_id)
+
+    def _mine_to_change(self, principal: Principal, entry_id: str) -> Entry:
+        entry = self.entry(principal, entry_id)
+        if entry.author_id != principal.user_id:
+            raise PermissionDeniedError("Only the person who entered this record can change it.")
+        if entry.department_id not in self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
+            raise PermissionDeniedError("You no longer report for that department.")
+        if entry.status not in EDITABLE:
+            raise ConflictError("Only a draft or a returned record can be changed.")
+        self._require_open(entry.school_id, entry.period)
+        return entry
+
+    def _save(self, old: Entry, new: Entry, version: int, event: AuditEvent) -> Entry:
+        stale = ConflictError("This record changed since you opened it. Reload and try again.")
+        if old.version != version:
+            raise stale
+        try:
+            saved = self._store.update_entry(new, version, event)
+        except DuplicateEntryError:
+            raise DuplicateActivityError(None) from None
+        if not saved:
+            raise stale
+        return new
+
+    def update(
+        self, principal: Principal, entry_id: str, *, version: int, data: dict[str, Any]
+    ) -> Entry:
+        old = self._mine_to_change(principal, entry_id)
+        values, key = _validated(old.kind, data)
+        if key:
+            self._refuse_duplicate(old.period, old.department_id, old.kind, key, own=entry_id)
+        new = replace(
+            old, data=values, dedupe_key=key, version=old.version + 1, updated_at=self._clock()
+        )
+        event = self._event(principal, "UPDATE", "entry", entry_id, _snapshot(old), _snapshot(new))
+        return self._save(old, new, version, event)
+
+    def submit(self, principal: Principal, entry_id: str, *, version: int) -> Entry:
+        old = self._mine_to_change(principal, entry_id)
+        now = self._clock()
+        new = replace(
+            old,
+            status=EntryStatus.SUBMITTED,
+            submitted_at=now,
+            updated_at=now,
+            reviewed_at=None,
+            reviewed_by=None,
+            review_note=None,
+            version=old.version + 1,
+        )
+        event = self._event(principal, "SUBMIT", "entry", entry_id, _snapshot(old), _snapshot(new))
+        return self._save(old, new, version, event)
+
+    def review(
+        self, principal: Principal, entry_id: str, *, version: int, approve: bool, note: str = ""
+    ) -> Entry:
+        old = self.entry(principal, entry_id)
+        if not self._reviews(principal, old):
+            raise PermissionDeniedError("Only the head of the department or the dean can review.")
+        if old.author_id == principal.user_id:
+            raise PermissionDeniedError("Someone else must review a record you entered.")
+        if old.status is not EntryStatus.SUBMITTED:
+            raise ConflictError("Only a submitted record can be reviewed.")
+        self._require_open(old.school_id, old.period)
+        note = note.strip()[:MAX_NOTE]
+        if not approve and not note:
+            raise InvalidRequestError("Say what needs to change.", reason="note_required")
+        now = self._clock()
+        new = replace(
+            old,
+            status=EntryStatus.APPROVED if approve else EntryStatus.RETURNED,
+            reviewed_at=now,
+            reviewed_by=principal.user_id,
+            review_note=note or None,
+            updated_at=now,
+            version=old.version + 1,
+        )
+        action = "APPROVE" if approve else "REJECT"
+        event = self._event(principal, action, "entry", entry_id, _snapshot(old), _snapshot(new))
+        return self._save(old, new, version, event)
+
+    def delete(self, principal: Principal, entry_id: str, *, version: int) -> None:
+        old = self._mine_to_change(principal, entry_id)
+        if old.status is not EntryStatus.DRAFT:
+            raise ConflictError("Only a draft can be deleted.")
+        event = self._event(principal, "DELETE", "entry", entry_id, before=_snapshot(old))
+        if not self._store.delete_entry(entry_id, version, event):
+            raise ConflictError("This record changed since you opened it. Reload and try again.")
+
+    def join(self, principal: Principal, entry_id: str) -> Entry:
+        """Link a colleague of the same department to a record (co-author, co-investigator).
+
+        This is the answer to a duplicate, so it works for a colleague's draft too: the person
+        already knows the activity, having just typed it.
+        """
+        entry = self._store.get_entry(entry_id)
+        belongs = self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD)
+        if entry is None or entry.department_id not in belongs:
+            raise NotFoundError("That record does not exist.")
+        self._require_open(entry.school_id, entry.period)
+        if principal.user_id != entry.author_id:
+            event = self._event(
+                principal, "JOIN", "entry", entry_id, after={"contributor": principal.user_id}
+            )
+            self._store.add_contributor(entry_id, principal.user_id, event)
+        return self.entry(principal, entry_id)
+
+    # periods -------------------------------------------------------------------------------------
+
+    def period_status(self, period: Period, school_id: str) -> PeriodStatus:
+        return self._store.period_status(self._unit(school_id).school_id, period)
+
+    def set_period_status(
+        self, principal: Principal, period: Period, school_id: str, status: PeriodStatus
+    ) -> None:
+        unit = self._unit(school_id)
+        if unit.kind != "school":
+            raise InvalidRequestError("Quarters are locked for a school.", reason="unit")
+        if not (
+            principal.has(Permission.REPORTING_MANAGE)
+            or school_id in self._held(principal, UnitRole.DEAN)
+        ):
+            raise PermissionDeniedError("Only the dean or an administrator can lock a quarter.")
+        before = self._store.period_status(school_id, period)
+        action = "LOCK_QUARTER" if status is PeriodStatus.LOCKED else "UNLOCK_QUARTER"
+        event = self._event(
+            principal,
+            action,
+            "period",
+            f"{school_id}:{period.year}-Q{period.quarter}",
+            {"status": before.value},
+            {"status": status.value},
+        )
+        self._store.set_period_status(school_id, period, status, event)
+
+    # administration -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _require_admin(principal: Principal) -> None:
+        if not principal.has(Permission.REPORTING_MANAGE):
+            raise PermissionDeniedError("Only a reporting administrator can do this.")
+
+    def all_assignments(self, principal: Principal) -> list[Assignment]:
+        self._require_admin(principal)
+        return self._store.all_assignments()
+
+    def assign(self, principal: Principal, assignment: Assignment) -> None:
+        self._require_admin(principal)
+        unit = self._unit(assignment.unit_id)
+        wanted = "school" if assignment.role is UnitRole.DEAN else "department"
+        if unit.kind != wanted:
+            raise InvalidRequestError(f"A {assignment.role} belongs to a {wanted}.", reason="unit")
+        if not self._user_exists(assignment.user_id):
+            raise NotFoundError("That user does not exist.")
+        event = self._event(
+            principal, "ASSIGN", "assignment", assignment.user_id, after=asdict(assignment)
+        )
+        self._store.add_assignment(assignment, event)
+
+    def unassign(self, principal: Principal, assignment: Assignment) -> None:
+        self._require_admin(principal)
+        event = self._event(
+            principal, "UNASSIGN", "assignment", assignment.user_id, before=asdict(assignment)
+        )
+        if not self._store.remove_assignment(assignment, event):
+            raise NotFoundError("That assignment does not exist.")
+
+    def audit(self, principal: Principal, entity_id: str | None = None) -> list[AuditEvent]:
+        self._require_admin(principal)
+        return self._store.events(entity_id)

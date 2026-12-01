@@ -1,0 +1,244 @@
+"""Routes for quarterly reporting under /api/reporting (ADR-019).
+
+Every route needs a signed-in user; the service decides what that user may see and change.
+The person is always taken from the verified token, never from the request. When reporting is
+switched off the routes answer 503, so a deployment without durable storage cannot collect data
+that it would lose.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import asdict
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+
+from ihub.auth.api import require
+from ihub.auth.errors import AuthError
+from ihub.auth.models import Principal
+from ihub.auth.rbac import Permission
+from ihub.reporting.models import (
+    Assignment,
+    Entry,
+    EntryKind,
+    EntryStatus,
+    Period,
+    PeriodStatus,
+    UnitRole,
+)
+from ihub.reporting.payloads import title_of
+from ihub.reporting.service import ReportingService
+
+
+class ReportingOffError(AuthError):
+    """Quarterly reporting is not switched on here."""
+
+    status_code = 503
+
+    def __init__(self) -> None:
+        super().__init__("Quarterly reporting is not switched on in this deployment.")
+
+
+ReportingProvider = Callable[[], ReportingService | None]
+Reader = Annotated[Principal, Depends(require(Permission.RESEARCH_READ))]
+
+
+def get_reporting(request: Request, _: Reader) -> ReportingService:
+    """The service, once the person is known to be signed in."""
+    service = request.app.state.reporting_service()
+    if service is None:
+        raise ReportingOffError
+    return service
+
+
+Reporting = Annotated[ReportingService, Depends(get_reporting)]
+Year = Annotated[int, Query(ge=2020, le=2100)]
+Quarter = Annotated[int, Query(ge=1, le=4)]
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class EntryIn(_Body):
+    year: int = Field(ge=2020, le=2100)
+    quarter: int = Field(ge=1, le=4)
+    department_id: str = Field(max_length=200)
+    kind: EntryKind
+    data: dict[str, Any]
+
+
+class EntryPatch(_Body):
+    version: int = Field(ge=1)
+    data: dict[str, Any]
+
+
+class VersionIn(_Body):
+    version: int = Field(ge=1)
+
+
+class ReviewIn(_Body):
+    version: int = Field(ge=1)
+    decision: Literal["approve", "return"]
+    note: str = Field(default="", max_length=2000)
+
+
+class AssignmentIn(_Body):
+    user_id: str = Field(min_length=1, max_length=200)
+    unit_id: str = Field(min_length=1, max_length=200)
+    role: UnitRole
+
+
+class PeriodIn(_Body):
+    school_id: str = Field(max_length=200)
+    status: PeriodStatus
+
+
+def entry_out(entry: Entry, principal: Principal) -> dict[str, Any]:
+    """An entry as the screens need it. Other people's ids stay on the server."""
+    return {
+        "entry_id": entry.entry_id,
+        "year": entry.period.year,
+        "quarter": entry.period.quarter,
+        "school_id": entry.school_id,
+        "department_id": entry.department_id,
+        "kind": entry.kind,
+        "status": entry.status,
+        "title": title_of(entry.data),
+        "data": entry.data,
+        "version": entry.version,
+        "updated_at": entry.updated_at,
+        "submitted_at": entry.submitted_at,
+        "review_note": entry.review_note,
+        "mine": entry.author_id == principal.user_id,
+        "joined": principal.user_id in entry.contributors,
+        "contributor_count": len(entry.contributors),
+    }
+
+
+def build_reporting_router() -> APIRouter:
+    router = APIRouter(prefix="/api/reporting", tags=["reporting"])
+
+    @router.get("/me")
+    def me(principal: Reader, service: Reporting) -> dict[str, Any]:
+        """The units that report, and the signed-in person's roles in them."""
+        return {
+            "units": [asdict(unit) for unit in service.units()],
+            "assignments": [
+                {"unit_id": a.unit_id, "role": a.role} for a in service.assignments_of(principal)
+            ],
+            "can_manage": principal.has(Permission.REPORTING_MANAGE),
+        }
+
+    @router.get("/entries")
+    def entries(
+        principal: Reader,
+        service: Reporting,
+        year: Annotated[int | None, Query(ge=2020, le=2100)] = None,
+        quarter: Annotated[int | None, Query(ge=1, le=4)] = None,
+        status_: Annotated[EntryStatus | None, Query(alias="status")] = None,
+        department_id: Annotated[str | None, Query(max_length=200)] = None,
+        mine: bool = False,
+    ) -> list[dict[str, Any]]:
+        if (year is None) != (quarter is None):
+            raise ValueError("Give both the year and the quarter, or neither.")
+        period = Period(year, quarter) if year is not None and quarter is not None else None
+        found = service.entries(
+            principal, period=period, status=status_, department_id=department_id, mine=mine
+        )
+        return [entry_out(entry, principal) for entry in found]
+
+    @router.post("/entries", status_code=status.HTTP_201_CREATED)
+    def create(body: EntryIn, principal: Reader, service: Reporting) -> dict[str, Any]:
+        entry = service.create(
+            principal,
+            period=Period(body.year, body.quarter),
+            department_id=body.department_id,
+            kind=body.kind,
+            data=body.data,
+        )
+        return entry_out(entry, principal)
+
+    @router.get("/entries/{entry_id}")
+    def entry(entry_id: str, principal: Reader, service: Reporting) -> dict[str, Any]:
+        return entry_out(service.entry(principal, entry_id), principal)
+
+    @router.patch("/entries/{entry_id}")
+    def update(
+        entry_id: str, body: EntryPatch, principal: Reader, service: Reporting
+    ) -> dict[str, Any]:
+        changed = service.update(principal, entry_id, version=body.version, data=body.data)
+        return entry_out(changed, principal)
+
+    @router.delete("/entries/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete(
+        entry_id: str,
+        principal: Reader,
+        service: Reporting,
+        version: Annotated[int, Query(ge=1)],
+    ) -> None:
+        service.delete(principal, entry_id, version=version)
+
+    @router.post("/entries/{entry_id}/submit")
+    def submit(
+        entry_id: str, body: VersionIn, principal: Reader, service: Reporting
+    ) -> dict[str, Any]:
+        return entry_out(service.submit(principal, entry_id, version=body.version), principal)
+
+    @router.post("/entries/{entry_id}/review")
+    def review(
+        entry_id: str, body: ReviewIn, principal: Reader, service: Reporting
+    ) -> dict[str, Any]:
+        reviewed = service.review(
+            principal,
+            entry_id,
+            version=body.version,
+            approve=body.decision == "approve",
+            note=body.note,
+        )
+        return entry_out(reviewed, principal)
+
+    @router.post("/entries/{entry_id}/contributors")
+    def join(entry_id: str, principal: Reader, service: Reporting) -> dict[str, Any]:
+        """Add yourself to a colleague's record (co-author or co-investigator)."""
+        return entry_out(service.join(principal, entry_id), principal)
+
+    @router.get("/periods/{year}/{quarter}")
+    def period(
+        year: int,
+        quarter: int,
+        school_id: Annotated[str, Query(max_length=200)],
+        service: Reporting,
+    ) -> dict[str, Any]:
+        found = service.period_status(Period(year, quarter), school_id)
+        return {"year": year, "quarter": quarter, "school_id": school_id, "status": found}
+
+    @router.put("/periods/{year}/{quarter}", status_code=status.HTTP_204_NO_CONTENT)
+    def set_period(
+        year: int, quarter: int, body: PeriodIn, principal: Reader, service: Reporting
+    ) -> None:
+        service.set_period_status(principal, Period(year, quarter), body.school_id, body.status)
+
+    @router.get("/assignments")
+    def assignments(principal: Reader, service: Reporting) -> list[dict[str, Any]]:
+        return [asdict(a) for a in service.all_assignments(principal)]
+
+    @router.post("/assignments", status_code=status.HTTP_204_NO_CONTENT)
+    def assign(body: AssignmentIn, principal: Reader, service: Reporting) -> None:
+        service.assign(principal, Assignment(body.user_id, body.unit_id, body.role))
+
+    @router.delete("/assignments", status_code=status.HTTP_204_NO_CONTENT)
+    def unassign(body: AssignmentIn, principal: Reader, service: Reporting) -> None:
+        service.unassign(principal, Assignment(body.user_id, body.unit_id, body.role))
+
+    @router.get("/audit")
+    def audit(
+        principal: Reader,
+        service: Reporting,
+        entity_id: Annotated[str | None, Query(max_length=300)] = None,
+    ) -> list[dict[str, Any]]:
+        return [asdict(event) for event in service.audit(principal, entity_id)]
+
+    return router

@@ -22,6 +22,9 @@ from ihub.auth.rbac import Permission
 from ihub.auth.service import AuthService
 from ihub.mail.transport import MailDeliveryError
 from ihub.mart.research import MartUnavailableError
+from ihub.reporting.api import ReportingProvider, build_reporting_router
+from ihub.reporting.factory import build_reporting_service
+from ihub.reporting.service import DuplicateActivityError, ReportingService
 from ihub.settings import get_settings
 from ihub.staff.sources import RosterProvider, choose_roster
 from ihub.workspace.api import WorkspaceProvider, build_workspace_router
@@ -67,6 +70,27 @@ class LazyWorkspaceService:
         return self._service
 
 
+class LazyReportingService:
+    """Builds the reporting service on first use; stays None while reporting is switched off."""
+
+    def __init__(
+        self, database_path: Callable[[], Path], auth_service: Callable[[], AuthService]
+    ) -> None:
+        self._database_path = database_path
+        self._auth_service = auth_service
+        self._service: ReportingService | None = None
+        self._lock = threading.Lock()
+
+    def __call__(self) -> ReportingService | None:
+        if self._service is None:
+            with self._lock:
+                if self._service is None:
+                    self._service = build_reporting_service(
+                        get_settings(), self._database_path, self._auth_service
+                    )
+        return self._service
+
+
 def create_app(
     database_path: Callable[[], Path] | None = None,
     auth_service: AuthServiceProvider | None = None,
@@ -74,6 +98,7 @@ def create_app(
     require_sign_in: bool | None = None,
     workspace_service: WorkspaceProvider | None = None,
     staff_roster: RosterProvider | None = None,
+    reporting_service: ReportingProvider | None = None,
 ) -> FastAPI:
     """Build the app.
 
@@ -98,6 +123,18 @@ def create_app(
         lambda: build_auth_service(get_settings())
     )
     app.state.workspace_service = workspace_service or LazyWorkspaceService()
+    app.state.reporting_service = reporting_service or LazyReportingService(
+        database_path or (lambda: get_settings().ihub_duckdb_path),
+        lambda: app.state.auth_service(),
+    )
+
+    @app.exception_handler(DuplicateActivityError)
+    async def duplicate_activity(_: Request, exc: DuplicateActivityError) -> JSONResponse:
+        # The id lets the screen offer "add me to that record".
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.message, "existing_entry_id": exc.existing_id},
+        )
 
     @app.exception_handler(MartUnavailableError)
     async def mart_unavailable(_: Request, exc: MartUnavailableError) -> JSONResponse:
@@ -151,6 +188,7 @@ def create_app(
         )
     )
     app.include_router(build_workspace_router())
+    app.include_router(build_reporting_router())
     app.include_router(build_auth_router())
     app.include_router(build_admin_router())
     return app

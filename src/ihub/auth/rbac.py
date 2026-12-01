@@ -20,6 +20,8 @@ class Permission(StrEnum):
     QUALITY_REVIEW = "quality:review"
     SOURCES_MANAGE = "sources:manage"
     MEMBERS_READ = "members:read"  # named staff and their publications (ADR-014)
+    REPORTING_OVERVIEW = "reporting:overview"  # every submitted quarterly record (ADR-019)
+    REPORTING_MANAGE = "reporting:manage"  # who reports where, locking, the audit log
     USERS_MANAGE = "users:manage"
 
 
@@ -47,7 +49,7 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = MappingProxyType(
         Role.ANALYST: _ANALYSE,
         Role.LIBRARIAN: _READ | {Permission.RESEARCH_EXPORT, Permission.QUALITY_REVIEW},
         Role.UNIT_HEAD: _LEADERSHIP,
-        Role.EXECUTIVE: _LEADERSHIP,
+        Role.EXECUTIVE: _LEADERSHIP | {Permission.REPORTING_OVERVIEW},
         Role.ADMIN: frozenset(Permission),
     }
 )
