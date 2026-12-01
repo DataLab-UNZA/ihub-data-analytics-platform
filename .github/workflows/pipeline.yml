@@ -105,3 +105,6 @@ jobs:
     with:
       ref: ${{ needs.live-commit.outputs.sha }}
       environment: pipeline
+    # Pass the repository's secrets too; the deploy job also reads the "pipeline"
+    # environment's own secrets (IHUB_AUTH_SECRET and the other sign-in secrets).
+    secrets: inherit
