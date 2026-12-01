@@ -61,11 +61,15 @@ MAX_NOTE = 2000
 class DuplicateActivityError(ConflictError):
     """The activity is already reported in this department and quarter."""
 
-    def __init__(self, existing_id: str | None) -> None:
-        super().__init__(
-            "This activity is already reported by your department for this quarter. "
-            "Add yourself to that record instead of entering it again."
-        )
+    def __init__(self, existing_id: str | None, kind: EntryKind | None = None) -> None:
+        if kind in HEAD_ONLY:
+            message = "Your department already has a staffing return for this quarter."
+        else:
+            message = (
+                "This activity is already reported by your department for this quarter. "
+                "Add yourself to that record instead of entering it again."
+            )
+        super().__init__(message)
         self.existing_id = existing_id
 
 
@@ -239,7 +243,7 @@ class ReportingService:
     ) -> None:
         existing = self._store.find_duplicate(period, department_id, kind.value, key)
         if existing is not None and existing.entry_id != own:
-            raise DuplicateActivityError(existing.entry_id)
+            raise DuplicateActivityError(existing.entry_id, kind)
 
     def _mine_to_change(self, principal: Principal, entry_id: str) -> Entry:
         entry = self.entry(principal, entry_id)
