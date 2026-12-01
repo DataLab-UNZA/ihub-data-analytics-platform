@@ -89,6 +89,7 @@ export const SCREENS = [
 
   // Workspace and admin
   { n: 47, group: 'Workspace and admin', title: 'Quarterly reporting', path: '/reporting', nav: 'reporting' },
+  { n: 49, group: 'Workspace and admin', title: 'Quarterly dashboard', path: '/reporting/dashboard', nav: 'reporting' },
   {
     n: 48, group: 'Workspace and admin', title: 'Who reports where', path: '/reporting/people',
     nav: 'reporting', role: 'admin',

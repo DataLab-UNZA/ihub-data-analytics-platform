@@ -22,11 +22,18 @@ const description = { name: 'description', label: 'Description', type: 'long' };
 
 const count = (name, label) => ({ name, label, type: 'count', required: true });
 
-const STAFF_RANKS = [
+export const STAFF_RANKS = [
   ['professors', 'Professors and associate professors'],
   ['senior_lecturers', 'Senior lecturers'],
   ['lecturers_phd', 'Lecturers with a PhD'],
   ['lecturers_without_phd', 'Lecturers without a PhD'],
+];
+
+export const EQUIPMENT_STATUSES = [
+  ['functional', 'Functional'],
+  ['needs_repair', 'Needs repair'],
+  ['not_functional', 'Not functional'],
+  ['under_rehabilitation', 'Being rehabilitated'],
 ];
 
 export const KINDS = [
@@ -163,12 +170,7 @@ export const KINDS = [
         label: 'Condition',
         type: 'select',
         required: true,
-        options: choices([
-          ['functional', 'Functional'],
-          ['needs_repair', 'Needs repair'],
-          ['not_functional', 'Not functional'],
-          ['under_rehabilitation', 'Being rehabilitated'],
-        ]),
+        options: choices(EQUIPMENT_STATUSES),
       },
       { name: 'notes', label: 'Note', type: 'text', max: 300 },
     ],

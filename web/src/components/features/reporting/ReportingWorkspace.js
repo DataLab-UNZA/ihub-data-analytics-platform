@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Alert, App, Button, Dropdown, Input, Modal, Popconfirm, Select, Tabs, Tag } from 'antd';
-import { BulbOutlined, CopyOutlined, LockOutlined, PlusOutlined, TeamOutlined, UnlockOutlined } from '@ant-design/icons';
+import { BarChartOutlined, BulbOutlined, CopyOutlined, LockOutlined, PlusOutlined, TeamOutlined, UnlockOutlined } from '@ant-design/icons';
 import { bff } from '@/components/features/explore/client';
 import EntryForm from './EntryForm';
 import RecordTable from './RecordTable';
@@ -283,6 +283,11 @@ export default function ReportingWorkspace({ me, oversees, start }) {
               {locked ? 'Unlock quarter' : 'Lock quarter'}
             </Button>
           </Popconfirm>
+        )}
+        {me.can_view_figures && (
+          <Link href="/reporting/dashboard">
+            <Button icon={<BarChartOutlined />}>Dashboard</Button>
+          </Link>
         )}
         {me.can_manage && (
           <Link href="/reporting/people">

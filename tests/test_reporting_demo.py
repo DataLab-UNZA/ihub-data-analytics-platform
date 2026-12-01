@@ -22,6 +22,7 @@ from ihub.api.app import create_app
 from ihub.auth.factory import build_auth_service
 from ihub.mail.registry import register_transport
 from ihub.reporting.factory import build_reporting_service
+from ihub.reporting.models import Period
 from ihub.settings import Settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,8 +108,25 @@ def test_seeding_gives_the_roles_and_can_run_again(world) -> None:
     demo.seed(accounts, settings)  # a second run, at once, is fine
     reporting = build_reporting_service(settings, lambda: database, lambda: accounts.service)
     roles = sorted((a.unit_id, a.role) for a in reporting._store.all_assignments())
-    assert roles == [("unza/nas/chemistry", "contributor"), ("unza/nas/chemistry", "head")]
+    assert roles == [
+        ("unza/nas", "dean"),
+        ("unza/nas/chemistry", "contributor"),
+        ("unza/nas/chemistry", "head"),
+    ]
     assert {u.email for u in accounts.service.list_users()} == {a.email for a in demo.ACCOUNTS}
+
+
+def test_sample_records_fill_both_quarters_once_and_leave_no_roles(world) -> None:
+    settings, accounts, database = world
+    demo.seed(accounts, settings)
+    demo.sample(settings, Period(2026, 4))
+    demo.sample(settings, Period(2026, 4))  # a second run adds nothing
+    reporting = build_reporting_service(settings, lambda: database, lambda: accounts.service)
+    dean = accounts.service.principal(accounts.sign_in("dean").access_token)
+    quarter = reporting.quarter(dean, Period(2026, 4))
+    assert quarter.current and quarter.previous and quarter.waiting == 0
+    assert all("Sample" in str(entry.data) or entry.kind == "staffing" for entry in quarter.current)
+    assert len(reporting._store.all_assignments()) == 3  # only the demo accounts'
 
 
 def test_a_demo_email_signs_in_without_a_code(world, site) -> None:
