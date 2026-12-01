@@ -31,6 +31,7 @@ from ihub.reporting.models import (
 )
 from ihub.reporting.service import DuplicateActivityError, ReportingService
 from ihub.reporting.sqlite_store import SqliteReportingStore
+from ihub.reporting.store import EntryQuery
 from ihub.settings import Settings
 from tests.auth_helpers import ADMIN, STAFF, make_harness
 
@@ -117,33 +118,6 @@ def test_a_publication_is_cleaned_and_its_doi_normalised() -> None:
         (EntryKind.PUBLICATION, {**PAPER, "publication_type": "poem"}),
         (EntryKind.PUBLICATION, {**PAPER, "department_id": "unza/nas/physics"}),  # unknown field
         (
-            EntryKind.GRANT,
-            {
-                "title": "T",
-                "funder": "F",
-                "outcome": "awarded",
-                "amount": {"currency": "JPY", "amount_minor": 1},
-            },
-        ),
-        (
-            EntryKind.GRANT,
-            {
-                "title": "T",
-                "funder": "F",
-                "outcome": "awarded",
-                "amount": {"currency": "ZMW", "amount_minor": 10.5},
-            },
-        ),
-        (
-            EntryKind.GRANT,
-            {
-                "title": "T",
-                "funder": "F",
-                "outcome": "awarded",
-                "amount": {"currency": "ZMW", "amount_minor": -1},
-            },
-        ),
-        (
             EntryKind.CONFERENCE,
             {
                 "title": "T",
@@ -160,10 +134,10 @@ def test_a_publication_is_cleaned_and_its_doi_normalised() -> None:
                 "funding": "self_generated",
                 "status": "ongoing",
                 "principal_investigator": "P",
-                "total_value": {"currency": "USD", "amount_minor": 100},
-                "school_allocation": {"currency": "USD", "amount_minor": 200},
+                "total_value": {"currency": "USD", "amount_minor": 100},  # amounts: not collected
             },
         ),
+        (EntryKind.INNOVATION, {"title": "T", "innovation_type": "patent"}),
         (EntryKind.PLAN, {"description": ""}),
     ],
 )
@@ -172,17 +146,12 @@ def test_bad_input_is_refused(world: World, kind: EntryKind, data: dict) -> None
         world.create(kind=kind, data=data)
 
 
-def test_money_keeps_its_currency_in_minor_units(world: World) -> None:
-    grant = world.create(
-        kind=EntryKind.GRANT,
-        data={
-            "title": "MMV grant",
-            "funder": "MMV",
-            "outcome": "awarded",
-            "amount": {"currency": "USD", "amount_minor": 2_500_000},
-        },
-    )
-    assert grant.data["amount"] == {"currency": "USD", "amount_minor": 2_500_000}
+def test_grants_and_patents_are_not_collected() -> None:
+    """CLAUDE.md leaves them out of iteration 1 (ADR-019)."""
+    assert "grant" not in {kind.value for kind in EntryKind}
+    assert "patent" not in {kind.value for kind in payloads.InnovationType}
+    fields = {name for model in payloads.PAYLOADS.values() for name in model.model_fields}
+    assert not fields & {"funder", "amount", "total_value", "school_allocation"}
 
 
 # --- who may create and see --------------------------------------------------
@@ -212,6 +181,25 @@ def test_a_draft_is_private_to_its_author(world: World) -> None:
         with pytest.raises(NotFoundError):  # missing, not forbidden: ids cannot be probed
             world.service.entry(who, draft.entry_id)
         assert world.service.entries(who) == []
+
+
+def test_the_store_query_never_returns_a_colleagues_draft(world: World) -> None:
+    draft = world.create()
+    chem, school = CHEM.unit_id, SCHOOL.unit_id
+    for query in (
+        EntryQuery(),
+        EntryQuery(mine_of="coauthor"),
+        EntryQuery(mine_of="coauthor", departments=[chem]),
+        EntryQuery(mine_of="head", departments=[chem]),
+        EntryQuery(mine_of="dean", schools=[school]),
+        EntryQuery(mine_of="executive", everything=True),
+        EntryQuery(mine_of="coauthor", status=EntryStatus.DRAFT, department_id=chem),
+        EntryQuery(departments=[chem], schools=[school], everything=True, period=Q4),
+    ):
+        assert world.store.list_entries(query) == [], query
+    assert world.store.list_entries(EntryQuery(mine_of="author")) == [draft]
+    listed = world.service.entries(world.coauthor, status=EntryStatus.DRAFT)
+    assert listed == []
 
 
 def test_a_submitted_record_is_visible_to_those_who_review_it_only(world: World) -> None:
@@ -494,6 +482,14 @@ def test_reporting_is_off_unless_switched_on(insights_db: Path, tmp_path: Path) 
         _env_file=None, ihub_reporting_enabled=True, ihub_reporting_db_path=tmp_path / "x.sqlite"
     )
     assert build_reporting_service(on, lambda: insights_db, lambda: None) is not None
+
+
+def test_reporting_never_starts_on_cloud_run(insights_db: Path, tmp_path: Path) -> None:
+    database = tmp_path / "never.sqlite"
+    on = Settings(_env_file=None, ihub_reporting_enabled=True, ihub_reporting_db_path=database)
+    cloud_run = {"K_SERVICE": "ihub-app"}
+    assert build_reporting_service(on, lambda: insights_db, lambda: None, cloud_run) is None
+    assert not database.exists()  # nothing was even created
 
 
 # --- the API -------------------------------------------------------------------------------------

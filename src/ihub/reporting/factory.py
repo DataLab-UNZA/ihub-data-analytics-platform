@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import logging
+import os
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ihub.auth.service import AuthService
@@ -11,6 +13,8 @@ from ihub.reporting.models import Unit
 from ihub.reporting.service import ReportingService, UnitDirectory
 from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.settings import Settings
+
+logger = logging.getLogger(__name__)
 
 
 def mart_units(database_path: Callable[[], Path], school_name: str) -> UnitDirectory:
@@ -30,9 +34,21 @@ def build_reporting_service(
     settings: Settings,
     database_path: Callable[[], Path],
     auth_service: Callable[[], AuthService],
+    environ: Mapping[str, str] = os.environ,
 ) -> ReportingService | None:
-    """The service, or None when reporting is switched off (the default)."""
+    """The service, or None when reporting is switched off (the default).
+
+    It never starts on Cloud Run, even when switched on: the disk there is temporary, so
+    submitted records would be lost (ADR-019). Cloud Run sets ``K_SERVICE`` in every
+    container.
+    """
     if not settings.ihub_reporting_enabled:
+        return None
+    if "K_SERVICE" in environ:
+        logger.error(
+            "IHUB_REPORTING_ENABLED is set, but quarterly reporting does not start on Cloud "
+            "Run: its disk is temporary and records would be lost (ADR-019)."
+        )
         return None
 
     def user_exists(user_id: str) -> bool:
