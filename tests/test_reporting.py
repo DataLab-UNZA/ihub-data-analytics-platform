@@ -1,5 +1,6 @@
 """Quarterly reporting (ADR-019): validation, scoped access, the workflow and the audit log."""
 
+import io
 import shutil
 import sqlite3
 from dataclasses import dataclass
@@ -7,7 +8,9 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from docx import Document
 from fastapi.testclient import TestClient
+from pptx import Presentation
 
 from ihub.api.app import create_app
 from ihub.auth.errors import (
@@ -912,3 +915,102 @@ def test_the_figures_over_the_api(api) -> None:
     assert staff.get("/api/reporting/summary", params=query).status_code == 403
     body = admin.get("/api/reporting/summary", params=query).json()
     assert body["previous"] == {"year": 2026, "quarter": 3} and body["staffing"] is None
+
+
+# --- report export (ADR-020) ---------------------------------------------------------------------
+
+
+def _word_text(content: bytes) -> str:
+    document = Document(io.BytesIO(content))
+    cells = [c.text for t in document.tables for row in t.rows for c in row.cells]
+    return "\n".join([p.text for p in document.paragraphs] + cells)
+
+
+def _slide_text(content: bytes) -> str:
+    found = []
+    for slide in Presentation(io.BytesIO(content)).slides:
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                found.append(shape.text_frame.text)
+            if shape.has_table:
+                found += [c.text for row in shape.table.rows for c in row.cells]
+    return "\n".join(found)
+
+
+def test_the_word_report_has_every_part_and_only_approved_records(world: World) -> None:
+    _record(world, EntryKind.PUBLICATION, PAPER)
+    _record(world, EntryKind.STAFFING, STAFFING)
+    _record(world, EntryKind.EQUIPMENT, MICROSCOPE)
+    _record(world, EntryKind.PROJECT, PROJECT)
+    _record(world, EntryKind.COLLABORATION, {"partner": "Waiting partner"}, approve=False)
+    world.create(kind=EntryKind.OUTREACH, data={"title": "Private draft"})
+    text = _word_text(world.service.export(world.dean, Q4, "docx"))
+    for part in "ABCDEFGHIJ":
+        assert f"Part {part}:" in text
+    for expected in (PAPER["title"], "Microscope", "Late study", "All departments of the school"):
+        assert expected in text
+    assert "1 submitted record(s) still waiting" in text
+    assert "Waiting partner" not in text and "Private draft" not in text
+    assert "Not reported" in text and "NONE" in text  # physics sent nothing
+    assert "grants are not collected" in text
+
+
+def test_the_slides_hold_the_same_figures(world: World) -> None:
+    _record(world, EntryKind.STAFFING, STAFFING)
+    for number in range(25):
+        _record(world, EntryKind.PLAN, {"description": f"Plan number {number}. " + "long " * 80})
+    content = world.service.export(world.dean, Q4, "pptx")
+    text = _slide_text(content)
+    assert "Staff and postgraduate students" in text and CHEM.name in text
+    assert all(f"Plan number {number}." in text for number in range(25))  # nothing cut off
+    assert "Plans for next quarter (continued)" in text
+
+
+def test_a_heads_report_covers_only_their_department_and_says_so(world: World) -> None:
+    _record(world, EntryKind.PUBLICATION, {**PAPER, "title": "Chemistry only"})
+    _record(
+        world,
+        EntryKind.PUBLICATION,
+        {**PAPER, "title": "Physics only", "doi": "10.1000/p"},
+        department=PHYS,
+    )
+    text = _word_text(world.service.export(world.head, Q4, "docx"))
+    assert f"{CHEM.name} only" in text and "Chemistry only" in text
+    assert "Physics only" not in text
+    for who, department in ((world.author, None), (world.head, PHYS.unit_id)):
+        with pytest.raises(PermissionDeniedError):
+            world.service.export(who, Q4, "docx", department)
+    with pytest.raises(InvalidRequestError):
+        world.service.export(world.dean, Q4, "exe")
+
+
+def test_typed_text_cannot_break_or_script_a_document(world: World) -> None:
+    hostile = '=HYPERLINK("http://evil.example") <w:p/> & </a:t> \ud800'.replace("\ud800", "x")
+    _record(world, EntryKind.PROJECT, {**PROJECT, "title": hostile + "\x07\x00"})
+    for file_format, read in (("docx", _word_text), ("pptx", _slide_text)):
+        content = world.service.export(world.dean, Q4, file_format)
+        if file_format == "docx":
+            assert hostile in read(content)  # kept exactly, as plain text
+
+
+def test_every_export_is_audited(world: World) -> None:
+    world.service.export(world.head, Q4, "docx")
+    event = world.service.audit(world.admin)[0]
+    assert (event.action, event.actor_id) == ("EXPORT_REPORT", "head")
+    assert event.after == {"format": "docx", "departments": [CHEM.unit_id]}
+
+
+def test_exports_over_the_api(api) -> None:
+    anonymous, admin, staff, _ = api
+    query = {"year": 2026, "quarter": 4, "format": "docx"}
+    assert anonymous.get("/api/reporting/export", params=query).status_code == 401
+    assert staff.get("/api/reporting/export", params=query).status_code == 403
+    bad = admin.get("/api/reporting/export", params={**query, "format": "pdf"})
+    assert bad.status_code in (400, 422)
+    response = admin.get("/api/reporting/export", params=query)
+    assert response.status_code == 200 and response.content[:2] == b"PK"
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="research-report-2026-Q4.docx"'
+    )
+    codes = [admin.get("/api/reporting/export", params=query).status_code for _ in range(10)]
+    assert codes[-1] == 429

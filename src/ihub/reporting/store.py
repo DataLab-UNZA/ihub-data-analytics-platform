@@ -77,6 +77,10 @@ class ReportingStore(Protocol):
     ) -> None: ...
 
     # audit ------------------------------------------------------------
+    def record(self, event: AuditEvent) -> None:
+        """Note an action that changes no record, such as an export."""
+        ...
+
     def events(self, entity_id: str | None = None, limit: int = 200) -> list[AuditEvent]:
         """The newest events first."""
         ...

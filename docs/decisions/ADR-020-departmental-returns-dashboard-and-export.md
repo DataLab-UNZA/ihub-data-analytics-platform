@@ -17,6 +17,7 @@ The university's quarterly research form also asks each department for its staff
 5. **Same rules as every record** (ADR-019): private SQLite storage, never on Cloud Run, append-only audit, locking, one record for each item and quarter.
 6. **Still not collected:** grants, patents and amounts of money.
 7. **The dashboard counts approved records only**, compared with the quarter before. It is for heads of department (their department), the dean (the school) and holders of `reporting:overview`. An activity reported by two departments counts once for the school. Departments are listed, not ranked, and no individual is measured.
+8. **Export** builds a Word report in the parts of the university's form (A to J) and slides for the Research Board, from the same approved records and for the same people as the dashboard, so a head's file covers only their department and says so. Parts that need grants, patents or amounts say they are not collected. Text is written as text, never as markup, links or formulae, with control characters removed. Each export is recorded in the audit log, and each person is limited to ten a minute. Files are built in memory and not kept. PDF is left to Word or PowerPoint.
 
 ## Consequences
 
