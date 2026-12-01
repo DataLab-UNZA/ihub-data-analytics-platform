@@ -57,6 +57,6 @@ export function equipmentOption(equipment) {
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     xAxis: { type: 'value', minInterval: 1 },
     yAxis: { type: 'category', inverse: true, data: EQUIPMENT_STATUSES.map(([, label]) => label) },
-    series: [{ ...bar, name: 'Items', label: { show: true, position: 'right' }, data: EQUIPMENT_STATUSES.map(([key]) => equipment[key]) }],
+    series: [{ ...bar, name: 'Items', label: { show: true, position: 'right', color: '#8c8c8c', textBorderWidth: 0 }, data: EQUIPMENT_STATUSES.map(([key]) => equipment[key]) }],
   };
 }

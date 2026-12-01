@@ -3134,4 +3134,18 @@ a.bar-list__label {
   margin: 16px 0;
 }
 
-.reporting-attention li { padding: 6px 0; border-bottom: 1px solid var(--divider); font-size: 13px; }
+.reporting-attention {
+  max-height: 320px;
+  overflow-y: auto;
+  columns: 2 360px;
+  column-gap: 32px;
+}
+
+.reporting-attention li {
+  break-inside: avoid;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--divider);
+  font-size: 13px;
+}
+
+.reporting-charts + .card { margin-bottom: 16px; }
