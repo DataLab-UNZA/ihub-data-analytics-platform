@@ -35,14 +35,15 @@ function headline(data) {
     {
       label: 'Equipment working',
       value: items ? `${data.equipment.functional} of ${items}` : 'Not reported',
-      note: `${data.waiting} record(s) waiting for approval`,
+      note: items ? `${items - data.equipment.functional} item(s) not in working order` : 'No approved equipment record',
       neutral: true,
     },
   ];
 }
 
-function Attention({ attention }) {
+function Attention({ attention, waiting }) {
   const lines = [
+    ...(waiting ? [`${waiting} submitted record(s) waiting for approval (not counted here)`] : []),
     ...attention.overdue_projects.map((p) => `Past its end date but still "ongoing": ${p.title} (${p.department}, ended ${p.end_date})`),
     ...attention.equipment_down.map((e) => `${conditionName[e.status]}: ${e.quantity} × ${e.name} (${e.department})`),
     ...attention.nothing_approved.map((name) => `Nothing approved yet: ${name}`),
@@ -75,7 +76,10 @@ function Departments({ departments }) {
       title: 'Equipment not working',
       key: 'down',
       align: 'right',
-      render: (_, d) => sum(Object.values(d.equipment)) - d.equipment.functional,
+      render: (_, d) => {
+        const items = sum(Object.values(d.equipment));
+        return items ? items - d.equipment.functional : 'Not reported';
+      },
     },
   ];
   return (
@@ -189,8 +193,8 @@ export default function QuarterDashboard({ departments, start }) {
                 <Empty description="No approved equipment records for this choice." />
               )}
             </Card>
-            <Attention attention={data.attention} />
           </div>
+          <Attention attention={data.attention} waiting={data.waiting} />
           <Departments departments={data.departments} />
         </>
       )}
