@@ -86,6 +86,13 @@ class ReviewIn(_Body):
     note: str = Field(default="", max_length=2000)
 
 
+class CopyIn(_Body):
+    year: int = Field(ge=2020, le=2100)
+    quarter: int = Field(ge=1, le=4)
+    department_id: str = Field(max_length=200)
+    kind: EntryKind
+
+
 class AssignmentIn(_Body):
     user_id: str = Field(min_length=1, max_length=200)
     unit_id: str = Field(min_length=1, max_length=200)
@@ -183,6 +190,17 @@ def build_reporting_router() -> APIRouter:
             data=body.data,
         )
         return entry_out(entry, principal, service)
+
+    @router.post("/copy-previous", dependencies=limited)
+    def copy_previous(body: CopyIn, principal: Reader, service: Reporting) -> dict[str, int]:
+        """Copy last quarter's approved staffing or equipment into drafts."""
+        copies = service.copy_previous(
+            principal,
+            period=Period(body.year, body.quarter),
+            department_id=body.department_id,
+            kind=body.kind,
+        )
+        return {"copied": len(copies)}
 
     @router.get("/entries/{entry_id}")
     def entry(entry_id: str, principal: Reader, service: Reporting) -> dict[str, Any]:

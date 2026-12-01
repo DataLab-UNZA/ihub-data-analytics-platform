@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Alert, App, Button, Input, Modal, Popconfirm, Select, Tabs, Tag } from 'antd';
-import { BulbOutlined, LockOutlined, PlusOutlined, TeamOutlined, UnlockOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Dropdown, Input, Modal, Popconfirm, Select, Tabs, Tag } from 'antd';
+import { BulbOutlined, CopyOutlined, LockOutlined, PlusOutlined, TeamOutlined, UnlockOutlined } from '@ant-design/icons';
 import { bff } from '@/components/features/explore/client';
 import EntryForm from './EntryForm';
 import RecordTable from './RecordTable';
@@ -92,6 +92,21 @@ export default function ReportingWorkspace({ me, oversees, start }) {
 
   const post = (path, body, method = 'POST') => bff(`reporting/${path}`, { method, body });
 
+  /** Starts this quarter's equipment or staffing from last quarter's approved records. */
+  const copyPrevious = async ({ key: kind }) => {
+    setBusy('copy');
+    try {
+      const { copied } = await post('copy-previous', { ...period, department_id: departmentId, kind });
+      if (copied) message.success(`${copied} record(s) copied as drafts. Check them, then submit.`);
+      else message.info('There was nothing new to copy from the quarter before.');
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setBusy(null);
+      load();
+    }
+  };
+
   const mine = (entries ?? []).filter((entry) => entry.mine || entry.joined);
   const reviewable = (entry) => heads.has(entry.department_id) || isDean;
   const others = (entries ?? []).filter((entry) => entry.status !== 'draft' && (reviewable(entry) || oversees));
@@ -174,15 +189,30 @@ export default function ReportingWorkspace({ me, oversees, start }) {
             />
           )}
           <Button type="primary" icon={<PlusOutlined />} disabled={locked} onClick={() => setEditing({ entry: null })}>
-            Add activity
+            Add record
           </Button>
           <Button icon={<BulbOutlined />} disabled={locked} onClick={() => setSuggesting(true)}>
             Suggested publications
           </Button>
+          <Dropdown
+            disabled={locked}
+            trigger={['click']}
+            menu={{
+              onClick: copyPrevious,
+              items: [
+                { key: 'equipment', label: 'Equipment and facilities' },
+                ...(heads.has(departmentId) ? [{ key: 'staffing', label: 'Staffing levels' }] : []),
+              ],
+            }}
+          >
+            <Button icon={<CopyOutlined />} loading={busy === 'copy'}>
+              Copy from last quarter
+            </Button>
+          </Dropdown>
         </div>
       ) : (
         <p className="reporting-help reporting-gap">
-          You are not listed as staff of a department, so you cannot add activities. A reporting administrator can add you.
+          You are not listed as staff of a department, so you cannot add records. A reporting administrator can add you.
         </p>
       )}
       <RecordTable
@@ -270,6 +300,7 @@ export default function ReportingWorkspace({ me, oversees, start }) {
           entry={editing.entry}
           period={editing.entry ? { year: editing.entry.year, quarter: editing.entry.quarter } : period}
           departmentId={departmentId}
+          isHead={heads.has(editing.entry?.department_id ?? departmentId)}
           onClose={() => setEditing(null)}
           onSaved={load}
         />
