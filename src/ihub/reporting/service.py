@@ -35,6 +35,8 @@ from ihub.auth.errors import (
 from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
 from ihub.reporting import payloads
+from ihub.reporting.export_docx import to_docx
+from ihub.reporting.export_pptx import to_pptx
 from ihub.reporting.models import (
     CARRIED_FORWARD,
     EDITABLE,
@@ -49,6 +51,7 @@ from ihub.reporting.models import (
     Unit,
     UnitRole,
 )
+from ihub.reporting.report import build_report
 from ihub.reporting.store import DuplicateEntryError, EntryQuery, ReportingStore
 from ihub.reporting.suggestions import PublicationFinder, Suggestion
 from ihub.reporting.summary import Quarter
@@ -56,6 +59,7 @@ from ihub.reporting.summary import Quarter
 #: Returns the units that report: the pilot school and its departments.
 UnitDirectory = Callable[[], list[Unit]]
 MAX_NOTE = 2000
+_WRITERS = {"docx": to_docx, "pptx": to_pptx}
 
 
 class DuplicateActivityError(ConflictError):
@@ -440,6 +444,37 @@ class ReportingService:
             previous=listed(period.previous(), EntryStatus.APPROVED),
             waiting=len(listed(period, EntryStatus.SUBMITTED)),
         )
+
+    def export(
+        self,
+        principal: Principal,
+        period: Period,
+        file_format: str,
+        department_id: str | None = None,
+    ) -> bytes:
+        """The quarter's report as a Word ("docx") or slide ("pptx") file, and record that
+        it was taken."""
+        writer = _WRITERS.get(file_format)
+        if writer is None:
+            raise InvalidRequestError("Choose docx or pptx.", reason="format")
+        quarter = self.quarter(principal, period, department_id)
+        school_id = quarter.departments[0].school_id
+        units = self._units()
+        school = next(u.name for u in units if u.unit_id == school_id)
+        total = sum(u.kind == "department" and u.school_id == school_id for u in units)
+        report = build_report(quarter, school, self._clock().date(), total)
+        content = writer(report)
+        covered = [unit.unit_id for unit in quarter.departments]
+        self._store.record(
+            self._event(
+                principal,
+                "EXPORT_REPORT",
+                "period",
+                f"{school_id}:{period.year}-Q{period.quarter}",
+                after={"format": file_format, "departments": covered},
+            )
+        )
+        return content
 
     # suggestions ---------------------------------------------------------------------------------
 

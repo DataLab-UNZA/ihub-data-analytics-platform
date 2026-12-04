@@ -354,6 +354,10 @@ class SqliteReportingStore:
 
     # audit ------------------------------------------------------------
 
+    def record(self, event: AuditEvent) -> None:
+        with self._transaction() as con:
+            self._record(con, event)
+
     def events(self, entity_id: str | None = None, limit: int = 200) -> list[AuditEvent]:
         where, params = ("WHERE entity_id = ?", [entity_id]) if entity_id else ("", [])
         with self._transaction() as con:
