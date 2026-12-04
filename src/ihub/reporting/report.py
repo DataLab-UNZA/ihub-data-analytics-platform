@@ -101,6 +101,15 @@ def citation(data: dict[str, Any]) -> str:
     return clean(f"{text} {link}".strip())
 
 
+def _dates(data: dict[str, Any]) -> str:
+    start, end = data.get("start_date"), data.get("end_date")
+    if start and end:
+        return f"{start} to {end}"
+    if end:
+        return f"Ends {end}"
+    return f"Starts {start}" if start else "Not given"
+
+
 def _other_activity(entries: Sequence[Entry], unit: Unit) -> list[str]:
     lines = [
         f"Conference ({d['scope']}, {d['role']}): {d['title']}"
@@ -206,7 +215,7 @@ def build_report(
             clean(d.get("co_investigators", "")),
             _FUNDING[d["funding"]],
             words(d["status"]),
-            f"{d.get('start_date') or 'Not given'} to {d.get('end_date') or 'not given'}",
+            _dates(d),
         )
         for unit in units
         for d in _of(entries, unit, EntryKind.PROJECT)

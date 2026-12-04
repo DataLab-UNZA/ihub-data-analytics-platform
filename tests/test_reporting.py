@@ -953,6 +953,7 @@ def test_the_word_report_has_every_part_and_only_approved_records(world: World) 
     assert "Waiting partner" not in text and "Private draft" not in text
     assert "Not reported" in text and "NONE" in text  # physics sent nothing
     assert "grants are not collected" in text
+    assert "Ends 2026-06-30" in text  # a project with only an end date
 
 
 def test_the_slides_hold_the_same_figures(world: World) -> None:
