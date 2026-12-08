@@ -5,6 +5,7 @@ the store, never from anything the request claims:
 
 * a **contributor** or **head** of a department creates entries in it; only the author changes,
   submits or deletes an entry, and only while it is a draft or was returned;
+* **staffing** returns are for heads of department only (ADR-020);
 * the department's **head**, or the school's **dean**, approves or returns a submitted entry,
   never their own;
 * people see the entries they wrote or joined, plus the submitted, returned and approved
@@ -35,7 +36,9 @@ from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
 from ihub.reporting import payloads
 from ihub.reporting.models import (
+    CARRIED_FORWARD,
     EDITABLE,
+    HEAD_ONLY,
     Assignment,
     AuditEvent,
     Entry,
@@ -57,11 +60,15 @@ MAX_NOTE = 2000
 class DuplicateActivityError(ConflictError):
     """The activity is already reported in this department and quarter."""
 
-    def __init__(self, existing_id: str | None) -> None:
-        super().__init__(
-            "This activity is already reported by your department for this quarter. "
-            "Add yourself to that record instead of entering it again."
-        )
+    def __init__(self, existing_id: str | None, kind: EntryKind | None = None) -> None:
+        if kind in HEAD_ONLY:
+            message = "Your department already has a staffing return for this quarter."
+        else:
+            message = (
+                "This activity is already reported by your department for this quarter. "
+                "Add yourself to that record instead of entering it again."
+            )
+        super().__init__(message)
         self.existing_id = existing_id
 
 
@@ -196,8 +203,7 @@ class ReportingService:
         kind: EntryKind,
         data: dict[str, Any],
     ) -> Entry:
-        if department_id not in self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
-            raise PermissionDeniedError("You can only report for a department you belong to.")
+        self._require_may_enter(principal, department_id, kind)
         unit = self._unit(department_id)
         self._require_open(unit.school_id, period)
         values, key = _validated(kind, data)
@@ -225,18 +231,32 @@ class ReportingService:
             raise DuplicateActivityError(None) from None
         return entry
 
+    def _require_may_enter(self, principal: Principal, department_id: str, kind: EntryKind) -> None:
+        if department_id not in self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
+            raise PermissionDeniedError("You can only report for a department you belong to.")
+        if kind in HEAD_ONLY and department_id not in self._held(principal, UnitRole.HEAD):
+            raise PermissionDeniedError("Only the head of department reports staffing.")
+
     def _refuse_duplicate(
         self, period: Period, department_id: str, kind: EntryKind, key: str, own: str = ""
     ) -> None:
         existing = self._store.find_duplicate(period, department_id, kind.value, key)
         if existing is not None and existing.entry_id != own:
-            raise DuplicateActivityError(existing.entry_id)
+            raise DuplicateActivityError(existing.entry_id, kind)
 
     def _mine_to_change(self, principal: Principal, entry_id: str) -> Entry:
         entry = self.entry(principal, entry_id)
         if entry.author_id != principal.user_id:
             raise PermissionDeniedError("Only the person who entered this record can change it.")
-        if entry.department_id not in self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
+        roles = (
+            (UnitRole.HEAD,)
+            if entry.kind in HEAD_ONLY
+            else (
+                UnitRole.CONTRIBUTOR,
+                UnitRole.HEAD,
+            )
+        )
+        if entry.department_id not in self._held(principal, *roles):
             raise PermissionDeniedError("You no longer report for that department.")
         if entry.status not in EDITABLE:
             raise ConflictError("Only a draft or a returned record can be changed.")
@@ -328,7 +348,7 @@ class ReportingService:
         """
         entry = self._store.get_entry(entry_id)
         belongs = self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD)
-        if entry is None or entry.department_id not in belongs:
+        if entry is None or entry.department_id not in belongs or entry.kind in HEAD_ONLY:
             raise NotFoundError("That record does not exist.")
         self._require_open(entry.school_id, entry.period)
         if principal.user_id != entry.author_id:
@@ -337,6 +357,46 @@ class ReportingService:
             )
             self._store.add_contributor(entry_id, principal.user_id, event)
         return self.entry(principal, entry_id)
+
+    def copy_previous(
+        self, principal: Principal, *, period: Period, department_id: str, kind: EntryKind
+    ) -> list[Entry]:
+        """Start this quarter's staffing or equipment from last quarter's approved records.
+
+        Each copy is a new draft to check and submit. Records already entered are skipped.
+        """
+        if kind not in CARRIED_FORWARD:
+            raise InvalidRequestError(
+                "Only staffing and equipment carry over to a new quarter.", reason="kind"
+            )
+        self._require_may_enter(principal, department_id, kind)
+        previous = period.previous()
+        if previous is None:
+            return []
+        # Approved records only; drafts of others are never read.
+        approved = self._store.list_entries(
+            EntryQuery(
+                departments=[department_id],
+                period=previous,
+                status=EntryStatus.APPROVED,
+                department_id=department_id,
+            )
+        )
+        copies = []
+        for source in (entry for entry in approved if entry.kind is kind):
+            try:
+                copies.append(
+                    self.create(
+                        principal,
+                        period=period,
+                        department_id=department_id,
+                        kind=kind,
+                        data=source.data,
+                    )
+                )
+            except DuplicateActivityError:
+                continue
+        return copies
 
     # suggestions ---------------------------------------------------------------------------------
 

@@ -9,7 +9,7 @@ from typing import Any
 
 
 class EntryKind(StrEnum):
-    """What a staff member reports."""
+    """What a department reports."""
 
     PUBLICATION = "publication"
     PROJECT = "project"
@@ -18,6 +18,14 @@ class EntryKind(StrEnum):
     INNOVATION = "innovation"
     OUTREACH = "outreach"
     PLAN = "plan"
+    STAFFING = "staffing"
+    EQUIPMENT = "equipment"
+
+
+#: Kinds only a head of department may enter, change or copy (ADR-020).
+HEAD_ONLY = frozenset({EntryKind.STAFFING})
+#: Kinds that describe a standing state, so can be copied into the next quarter.
+CARRIED_FORWARD = frozenset({EntryKind.STAFFING, EntryKind.EQUIPMENT})
 
 
 class EntryStatus(StrEnum):
@@ -58,6 +66,12 @@ class Period:
             raise ValueError("The year must be between 2020 and 2100.")
         if self.quarter not in (1, 2, 3, 4):
             raise ValueError("The quarter must be 1, 2, 3 or 4.")
+
+    def previous(self) -> Period | None:
+        """The quarter before this one, or None before reporting could begin."""
+        if self.quarter > 1:
+            return Period(self.year, self.quarter - 1)
+        return Period(self.year - 1, 4) if self.year > 2020 else None
 
 
 @dataclass(frozen=True)

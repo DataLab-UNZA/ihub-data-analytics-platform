@@ -1,7 +1,7 @@
 'use client';
 
 import { Table, Tag } from 'antd';
-import { STATUSES, kindOf } from '@/config/reporting';
+import { KINDS, STATUSES, kindOf } from '@/config/reporting';
 import { describe } from '@/lib/reporting';
 
 /**
@@ -12,11 +12,13 @@ import { describe } from '@/lib/reporting';
  * @param {boolean} showAuthor Whether to say who entered each record.
  * @param {(entry: object) => import('react').ReactNode} actions Buttons for a record.
  */
-export default function RecordTable({ entries, loading, unitName, showAuthor = false, actions, empty }) {
+export default function RecordTable({ entries = [], loading, unitName, showAuthor = false, actions, empty }) {
   const columns = [
     {
-      title: 'Activity',
+      title: 'Record',
       key: 'title',
+      filters: KINDS.filter((k) => entries.some((e) => e.kind === k.value)).map((k) => ({ text: k.label, value: k.value })),
+      onFilter: (kind, entry) => entry.kind === kind,
       render: (_, entry) => (
         <>
           <p className="reporting-record__title">{entry.title}</p>
