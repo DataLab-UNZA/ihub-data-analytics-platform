@@ -14,12 +14,13 @@ from datetime import date, timedelta
 from typing import Any
 
 from ihub.reporting.models import Entry, EntryKind, Period, Unit
-from ihub.reporting.payloads import ACADEMIC_RANKS, EquipmentStatus
+from ihub.reporting.payloads import ACADEMIC_RANKS, EquipmentStatus, GrantOutcome
 
 #: The kinds counted as research activity, in the order they are shown.
 ACTIVITY_KINDS = (
     EntryKind.PUBLICATION,
     EntryKind.PROJECT,
+    EntryKind.GRANT,
     EntryKind.CONFERENCE,
     EntryKind.COLLABORATION,
     EntryKind.INNOVATION,
@@ -85,6 +86,34 @@ def _equipment(entries: Iterable[Entry]) -> dict[str, int]:
     return {status.value: counts[status.value] for status in EquipmentStatus}
 
 
+def money_totals(amounts: Iterable[dict[str, Any] | None]) -> list[dict[str, Any]]:
+    """Amounts added up for each currency, in minor units. Nothing is converted."""
+    totals: Counter[str] = Counter()
+    for amount in amounts:
+        if amount:
+            totals[amount["currency"]] += amount["amount_minor"]
+    return [{"currency": c, "amount_minor": totals[c]} for c in sorted(totals)]
+
+
+def patents(entries: Iterable[Entry]) -> list[Entry]:
+    return [e for e in _of(entries, EntryKind.INNOVATION) if e.data["innovation_type"] == "patent"]
+
+
+def funding(entries: Sequence[Entry]) -> dict[str, Any]:
+    """Grant applications by outcome, the amounts awarded and the value of projects."""
+    grants = _of(entries, EntryKind.GRANT)
+    projects = _of(entries, EntryKind.PROJECT)
+    outcomes = Counter(e.data["outcome"] for e in grants)
+    awarded = [e.data.get("amount") for e in grants if e.data["outcome"] == GrantOutcome.AWARDED]
+    return {
+        "grants": {outcome.value: outcomes[outcome.value] for outcome in GrantOutcome},
+        "awarded": money_totals(awarded),
+        "project_value": money_totals(e.data.get("total_value") for e in projects),
+        "school_share": money_totals(e.data.get("school_allocation") for e in projects),
+        "patents": len(patents(entries)),
+    }
+
+
 def summarise(quarter: Quarter) -> dict[str, Any]:
     """The dashboard's figures, ready to send as JSON."""
     names = {unit.unit_id: unit.name for unit in quarter.departments}
@@ -127,6 +156,7 @@ def summarise(quarter: Quarter) -> dict[str, Any]:
         "project_status": dict(Counter(e.data["status"] for e in projects)),
         "project_funding": dict(Counter(e.data["funding"] for e in projects)),
         "staffing": staffing,
+        "funding": funding(current),
         "equipment": _equipment(quarter.current),
         "departments": departments,
         "attention": {

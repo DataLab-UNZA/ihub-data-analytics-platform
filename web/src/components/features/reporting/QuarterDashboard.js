@@ -9,6 +9,7 @@ import { bff, download } from '@/components/features/explore/client';
 import Card, { CardHeader } from '@/components/ui/Card';
 import KpiGrid from '@/components/ui/Kpi';
 import { EQUIPMENT_STATUSES, KINDS } from '@/config/reporting';
+import { formatMoney } from '@/lib/reporting';
 import { activityOption, equipmentOption, quarterName, staffingOption } from '@/lib/reporting-charts';
 
 const FIRST_YEAR = 2025;
@@ -65,6 +66,33 @@ function Attention({ attention, waiting }) {
   );
 }
 
+/** Money is listed for each currency: amounts in different currencies are never added together. */
+function Funding({ funding }) {
+  const list = (amounts) => (amounts.length ? amounts.map(formatMoney).join('; ') : 'None recorded');
+  const rows = [
+    ['Grant applications waiting for an answer', funding.grants.submitted],
+    ['Grants awarded', funding.grants.awarded],
+    ['Grants not awarded', funding.grants.not_awarded],
+    ['Amount awarded', list(funding.awarded)],
+    ['Total value of research projects', list(funding.project_value)],
+    ["School's share of that value", list(funding.school_share)],
+    ['Patents', funding.patents],
+  ];
+  return (
+    <Card aria-labelledby="funding-title">
+      <CardHeader id="funding-title" title="Grants, patents and funding" subtitle="Approved records; amounts in the currency entered, not converted" />
+      <dl className="reporting-facts">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
+  );
+}
+
 function Departments({ departments }) {
   const kinds = KINDS.filter((kind) => departments[0].counts[kind.value] !== undefined);
   const columns = [
@@ -85,7 +113,7 @@ function Departments({ departments }) {
   return (
     <Card aria-labelledby="departments-title">
       <CardHeader id="departments-title" title="Departments" subtitle="Approved records, listed by name (not ranked)" />
-      <Table rowKey="unit_id" size="small" columns={columns} dataSource={departments} pagination={false} scroll={{ x: 1100 }} />
+      <Table rowKey="unit_id" size="small" columns={columns} dataSource={departments} pagination={false} scroll={{ x: 1250 }} />
     </Card>
   );
 }
@@ -193,6 +221,7 @@ export default function QuarterDashboard({ departments, start }) {
                 <Empty description="No approved equipment records for this choice." />
               )}
             </Card>
+            <Funding funding={data.funding} />
           </div>
           <Attention attention={data.attention} waiting={data.waiting} />
           <Departments departments={data.departments} />

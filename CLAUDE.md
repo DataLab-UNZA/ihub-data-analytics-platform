@@ -17,7 +17,7 @@ Copy these patterns from SciVal, Dimensions, OpenAlex and Pure/VIVO:
 - simple trends: output per year, OA share, top venues and collaborating countries/institutions
 - a source coverage page, e.g. publications in OpenAlex but missing from the repository
 
-Leave these out: field-weighted citation metrics, benchmarking against other universities, grants and patents, individual staff rankings and h-index league tables, user accounts, editable profiles and network graphs.
+Leave these out: field-weighted citation metrics, benchmarking against other universities, individual staff rankings and h-index league tables, user accounts, editable profiles and network graphs. Grants and patents are recorded only in quarterly reporting, typed in by staff ([ADR-019](docs/decisions/ADR-019-quarterly-research-reporting.md)); they are not harvested or analysed elsewhere.
 
 ## Architecture
 

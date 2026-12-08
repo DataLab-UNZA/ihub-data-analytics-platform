@@ -13,6 +13,7 @@ class EntryKind(StrEnum):
 
     PUBLICATION = "publication"
     PROJECT = "project"
+    GRANT = "grant"
     CONFERENCE = "conference"
     COLLABORATION = "collaboration"
     INNOVATION = "innovation"
