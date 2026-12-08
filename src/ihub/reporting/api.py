@@ -31,6 +31,7 @@ from ihub.reporting.models import (
 )
 from ihub.reporting.payloads import title_of
 from ihub.reporting.service import ReportingService
+from ihub.reporting.summary import summarise
 
 
 class ReportingOffError(AuthError):
@@ -151,6 +152,18 @@ def build_reporting_router() -> APIRouter:
         )
         return [{**asdict(item), "existing_entry_id": existing} for item, existing in found]
 
+    @router.get("/summary")
+    def summary(
+        principal: Reader,
+        service: Reporting,
+        year: Year,
+        quarter: Quarter,
+        department_id: Annotated[str | None, Query(max_length=200)] = None,
+    ) -> dict[str, Any]:
+        """The dashboard's figures, from approved records the person may see."""
+        found = service.quarter(principal, Period(year, quarter), department_id or None)
+        return summarise(found)
+
     @router.get("/me")
     def me(principal: Reader, service: Reporting) -> dict[str, Any]:
         """The units that report, and the signed-in person's roles in them."""
@@ -160,6 +173,7 @@ def build_reporting_router() -> APIRouter:
                 {"unit_id": a.unit_id, "role": a.role} for a in service.assignments_of(principal)
             ],
             "can_manage": principal.has(Permission.REPORTING_MANAGE),
+            "can_view_figures": service.may_view_figures(principal),
         }
 
     @router.get("/entries")
