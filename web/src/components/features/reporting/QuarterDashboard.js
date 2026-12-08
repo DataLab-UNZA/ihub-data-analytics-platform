@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Alert, Empty, Select, Spin, Table } from 'antd';
+import { Alert, App, Button, Empty, Select, Spin, Table } from 'antd';
+import { FilePptOutlined, FileWordOutlined } from '@ant-design/icons';
 import EChart from '@/components/charts/EChart';
-import { bff } from '@/components/features/explore/client';
+import { bff, download } from '@/components/features/explore/client';
 import Card, { CardHeader } from '@/components/ui/Card';
 import KpiGrid from '@/components/ui/Kpi';
 import { EQUIPMENT_STATUSES, KINDS } from '@/config/reporting';
@@ -89,6 +90,39 @@ function Departments({ departments }) {
   );
 }
 
+/** Takes the report of the chosen quarter and departments as a file. */
+function Exports({ query, period }) {
+  const { message } = App.useApp();
+  const [busy, setBusy] = useState(null);
+
+  const take = async (format) => {
+    setBusy(format);
+    try {
+      const response = await fetch(`/bff/reporting/export?${query}&format=${format}`, { cache: 'no-store' });
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null);
+        throw new Error(problem?.detail ?? 'The report could not be made. Try again.');
+      }
+      download(await response.blob(), `research-report-${period.year}-Q${period.quarter}.${format}`);
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      <Button icon={<FileWordOutlined />} loading={busy === 'docx'} onClick={() => take('docx')}>
+        Word report
+      </Button>
+      <Button icon={<FilePptOutlined />} loading={busy === 'pptx'} onClick={() => take('pptx')}>
+        Research Board slides
+      </Button>
+    </>
+  );
+}
+
 /**
  * The quarter at a glance, from approved records. The API limits the figures to the
  * departments the signed-in person may see.
@@ -129,6 +163,7 @@ export default function QuarterDashboard({ departments, start }) {
           options={[{ value: '', label: 'All I may see' }, ...departments.map((d) => ({ value: d.unit_id, label: d.name }))]}
         />
         <span className="reporting-toolbar__space" />
+        <Exports query={query} period={period} />
         <Link href="/reporting">Back to records</Link>
       </div>
 

@@ -120,7 +120,7 @@ cd transform && uv run dbt build --profiles-dir . && cd ..
 uv run python scripts/reporting_demo.py --sample
 ```
 
-`--sample` adds made-up records so the dashboard has something to show.
+`--sample` adds made-up records so the dashboard and the exported reports have something to show. The head, dean and administrator can open **Dashboard** from the Reporting page and take the quarter as a Word report or slides.
 
 The first run installs the web packages and downloads the latest research database. It then opens the usual sign-in page. Enter one of these emails and you are signed in; no code is needed:
 

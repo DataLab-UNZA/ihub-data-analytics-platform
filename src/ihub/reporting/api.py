@@ -12,13 +12,14 @@ from collections.abc import Callable
 from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from ihub.auth.api import require
 from ihub.auth.errors import AuthError
 from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
+from ihub.reporting import export_docx, export_pptx
 from ihub.reporting.limits import RateLimiter
 from ihub.reporting.models import (
     Assignment,
@@ -136,6 +137,34 @@ def build_reporting_router() -> APIRouter:
         limiter.check(principal.user_id)
 
     limited = [Depends(within_limit)]  # on every route that changes data
+    exports = RateLimiter(limit=10)  # building documents is the costliest thing here
+
+    def within_export_limit(principal: Reader) -> None:
+        exports.check(principal.user_id)
+
+    media_types = {"docx": export_docx.MEDIA_TYPE, "pptx": export_pptx.MEDIA_TYPE}
+
+    @router.get("/export", dependencies=[Depends(within_export_limit)])
+    def export(
+        principal: Reader,
+        service: Reporting,
+        year: Year,
+        quarter: Quarter,
+        format_: Annotated[Literal["docx", "pptx"], Query(alias="format")],
+        department_id: Annotated[str | None, Query(max_length=200)] = None,
+    ) -> Response:
+        """The quarter's report as a file, from approved records the person may see."""
+        content = service.export(principal, Period(year, quarter), format_, department_id or None)
+        name = f"research-report-{year}-Q{quarter}.{format_}"
+        return Response(
+            content,
+            media_type=media_types[format_],
+            headers={
+                "Content-Disposition": f'attachment; filename="{name}"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @router.get("/suggestions")
     def suggestions(
