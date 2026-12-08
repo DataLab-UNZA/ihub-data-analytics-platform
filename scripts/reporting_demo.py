@@ -359,6 +359,11 @@ def _sample_activity(department: str, number: int, later: bool) -> list[tuple[st
             "principal_investigator": "Sample investigator",
             "end_date": "2026-03-31" if index == 0 else "2027-12-31",
         }
+        if project["funding"] == "external_collaborative":
+            value = {"currency": "USD", "amount_minor": 12_000_000}
+            share = {"currency": "USD", "amount_minor": 3_000_000}
+            project |= {"funder": "Sample partner", "total_value": value}
+            project["school_allocation"] = share
         records.append(("project", project))
     for name, quantity, status in (
         ("Sample balance", 4 + number, "functional"),
