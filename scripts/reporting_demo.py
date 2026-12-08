@@ -359,6 +359,11 @@ def _sample_activity(department: str, number: int, later: bool) -> list[tuple[st
             "principal_investigator": "Sample investigator",
             "end_date": "2026-03-31" if index == 0 else "2027-12-31",
         }
+        if project["funding"] == "external_collaborative":
+            value = {"currency": "USD", "amount_minor": 12_000_000}
+            share = {"currency": "USD", "amount_minor": 3_000_000}
+            project |= {"funder": "Sample partner", "total_value": value}
+            project["school_allocation"] = share
         records.append(("project", project))
     for name, quantity, status in (
         ("Sample balance", 4 + number, "functional"),
@@ -367,6 +372,18 @@ def _sample_activity(department: str, number: int, later: bool) -> list[tuple[st
     ):
         item = {"name": name, "category": "equipment", "quantity": quantity, "status": status}
         records.append(("equipment", item))
+    amount = {"currency": ("ZMW", "USD", "EUR")[number % 3], "amount_minor": 2_500_000}
+    for index, outcome in enumerate(("submitted", "awarded")[: 1 + later]):
+        grant = {
+            "title": f"{tag}: grant {index + 1}",
+            "funder": "Sample research fund",
+            "outcome": outcome,
+            "amount": amount,
+        }
+        records.append(("grant", grant))
+    if later and number == 0:
+        patent = {"title": f"{tag}: patent", "innovation_type": "patent"}
+        records.append(("innovation", patent))
     conference = {"title": f"{tag}: conference", "scope": "local", "role": "presented"}
     records.append(("conference", conference))
     records.append(("plan", {"description": f"{tag}: hold a departmental research seminar."}))

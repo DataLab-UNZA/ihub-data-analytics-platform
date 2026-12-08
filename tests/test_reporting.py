@@ -141,10 +141,21 @@ def test_a_publication_is_cleaned_and_its_doi_normalised() -> None:
                 "funding": "self_generated",
                 "status": "ongoing",
                 "principal_investigator": "P",
-                "total_value": {"currency": "USD", "amount_minor": 100},  # amounts: not collected
+                "total_value": {"currency": "USD", "amount_minor": 100},
+                "school_allocation": {"currency": "USD", "amount_minor": 200},  # more than all
             },
         ),
-        (EntryKind.INNOVATION, {"title": "T", "innovation_type": "patent"}),
+        *[
+            (
+                EntryKind.GRANT,
+                {"title": "T", "funder": "F", "outcome": "awarded", "amount": bad},
+            )
+            for bad in (
+                {"currency": "JPY", "amount_minor": 1},
+                {"currency": "ZMW", "amount_minor": 10.5},
+                {"currency": "ZMW", "amount_minor": -1},
+            )
+        ],
         (EntryKind.PLAN, {"description": ""}),
     ],
 )
@@ -153,12 +164,23 @@ def test_bad_input_is_refused(world: World, kind: EntryKind, data: dict) -> None
         world.create(kind=kind, data=data)
 
 
-def test_grants_and_patents_are_not_collected() -> None:
-    """CLAUDE.md leaves them out of iteration 1 (ADR-019)."""
-    assert "grant" not in {kind.value for kind in EntryKind}
-    assert "patent" not in {kind.value for kind in payloads.InnovationType}
-    fields = {name for model in payloads.PAYLOADS.values() for name in model.model_fields}
-    assert not fields & {"funder", "amount", "total_value", "school_allocation"}
+GRANT = {
+    "title": "Malaria vaccine study",
+    "funder": "Research fund",
+    "outcome": "awarded",
+    "amount": {"currency": "USD", "amount_minor": 2_500_000},
+}
+
+
+def test_money_keeps_its_currency_in_minor_units(world: World) -> None:
+    grant = world.create(kind=EntryKind.GRANT, data=GRANT)
+    assert grant.data["amount"] == {"currency": "USD", "amount_minor": 2_500_000}
+    with pytest.raises(DuplicateActivityError):  # same title and funder
+        world.create(who=world.coauthor, kind=EntryKind.GRANT, data=GRANT)
+    patent = world.create(
+        kind=EntryKind.INNOVATION, data={"title": "A filter", "innovation_type": "patent"}
+    )
+    assert patent.data["innovation_type"] == "patent"
 
 
 # --- who may create and see --------------------------------------------------
@@ -952,7 +974,7 @@ def test_the_word_report_has_every_part_and_only_approved_records(world: World) 
     assert "1 submitted record(s) still waiting" in text
     assert "Waiting partner" not in text and "Private draft" not in text
     assert "Not reported" in text and "NONE" in text  # physics sent nothing
-    assert "grants are not collected" in text
+    assert "Designs and trade marks are not collected" in text
     assert "Ends 2026-06-30" in text  # a project with only an end date
 
 
@@ -1016,3 +1038,48 @@ def test_exports_over_the_api(api) -> None:
     )
     codes = [admin.get("/api/reporting/export", params=query).status_code for _ in range(10)]
     assert codes[-1] == 429
+
+
+# --- grants, patents and funding (ADR-019) -------------------------------------------------------
+
+
+def _fund(world: World) -> None:
+    _record(world, EntryKind.GRANT, GRANT)
+    kwacha = {"currency": "ZMW", "amount_minor": 5_000_050}
+    _record(world, EntryKind.GRANT, {**GRANT, "title": "Second", "amount": kwacha})
+    _record(world, EntryKind.GRANT, {**GRANT, "title": "Waiting", "outcome": "submitted"})
+    _record(world, EntryKind.GRANT, GRANT, department=PHYS)  # the same grant, shared
+    _record(
+        world,
+        EntryKind.PROJECT,
+        {**PROJECT, "total_value": kwacha, "school_allocation": kwacha, "funder": "Council"},
+    )
+    _record(world, EntryKind.INNOVATION, {"title": "A filter", "innovation_type": "patent"})
+
+
+def test_funding_is_added_up_by_currency_and_never_converted(world: World) -> None:
+    _fund(world)
+    figures = summarise(world.service.quarter(world.dean, Q4))["funding"]
+    assert figures["grants"] == {"submitted": 1, "awarded": 2, "not_awarded": 0}
+    assert figures["awarded"] == [
+        {"currency": "USD", "amount_minor": 2_500_000},  # once, though two departments
+        {"currency": "ZMW", "amount_minor": 5_000_050},
+    ]
+    assert figures["project_value"] == [{"currency": "ZMW", "amount_minor": 5_000_050}]
+    assert figures["patents"] == 1
+
+
+def test_the_reports_show_grants_patents_and_amounts(world: World) -> None:
+    _fund(world)
+    word = _word_text(world.service.export(world.dean, Q4, "docx"))
+    for expected in (
+        "Grant applications",
+        "Malaria vaccine study",
+        "ZMW 50,000.50",
+        "USD 25,000.00",
+        "Council",
+        "Patent: A filter",
+    ):
+        assert expected in word, expected
+    slides = _slide_text(world.service.export(world.dean, Q4, "pptx"))
+    assert "Research funding" in slides and "USD 25,000.00; ZMW 50,000.50" in slides

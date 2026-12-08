@@ -12,10 +12,11 @@ Schools compile a quarterly research report by hand from departmental Word and P
 
 ## Decision
 
-1. **Scope.** Quarterly reporting is added to iteration 1: publications, projects, conferences, collaborations, innovations, community outreach and next-quarter plans. Staffing levels and laboratory equipment follow in a later change. **Grants, patents and amounts of money are not collected**: `CLAUDE.md` leaves them out of iteration 1, and adding them needs Lighton Phiri's written confirmation and a change to this record. A project records only whether it is internally funded, externally funded or self-generated. The pilot is the School of Natural and Applied Sciences.
+1. **Scope.** Quarterly reporting is added to iteration 1: publications, projects, grants, conferences, collaborations, innovations (including patents), community outreach and next-quarter plans. Staffing levels and laboratory equipment are covered by [ADR-020](ADR-020-departmental-returns-dashboard-and-export.md). Grants and patents were at first left out, as `CLAUDE.md` required; **Lighton Phiri approved adding them** (reported by Joshua Mvula on December 8, 2026), for reporting only. The pilot is the School of Natural and Applied Sciences.
 2. **Staff enter, departments approve.** Nothing is read from uploaded documents: the existing files are too inconsistent to parse reliably. A record moves from draft to submitted, then approved, or returned with a note. The school's dean locks a quarter.
 3. **Roles are per unit.** An administrator assigns people as contributor or head of a department, or dean of a school (`ihub.reporting`). The person is taken from the verified token, never from a request. Authors change only their own drafts and returned records; nobody approves their own; drafts are private; a record a person may not see is reported as missing. Two permissions are added: `reporting:overview` (executive, admin: read submitted records everywhere) and `reporting:manage` (admin: assignments, locking, audit log).
-4. **One activity, one record.** A publication (by DOI, else title), project (title) or conference (title and date) can appear once per department and quarter, enforced by a unique index. A colleague joins the existing record instead. The same activity in two departments is two records, so one department's entry never reveals another's; school totals will count it once.
+4. **One activity, one record.** A publication (by DOI, else title), project (title), grant (title and funder) or conference (title and date) can appear once per department and quarter, enforced by a unique index. A colleague joins the existing record instead. The same activity in two departments is two records, so one department's entry never reveals another's; school totals will count it once.
+   **Money** (grant amounts and project values) keeps its original currency as whole minor units and is added up only within one currency. Conversion is a later, separate decision.
 5. **Every change is audited** (actor, action, values before and after), in the same transaction as the change. The audit table refuses updates and deletes.
 6. **Storage: SQLite behind an interface, for now.** The service depends on `ReportingStore`; `SqliteReportingStore` is for development and demonstrations. **PostgreSQL replaces it in the next iteration, before any real submission is collected.** The module is off unless `IHUB_REPORTING_ENABLED=true`, and does not start on Cloud Run even then, because the disk there is temporary (see [ADR-018](ADR-018-local-account-store.md)).
 7. **Reporting data is private.** It never goes into `ihub.duckdb`, a release asset, the repository or a log.
@@ -24,7 +25,7 @@ Schools compile a quarterly research report by hand from departmental Word and P
 
 | Rule | How this decision meets it |
 |---|---|
-| Leave out grants and patents | Not collected: no such record, field or amount |
+| Leave out grants and patents | Changed with Lighton Phiri's approval: collected in quarterly reporting only, not harvested or analysed elsewhere |
 | Leave out individual staff rankings, benchmarking and field-weighted metrics | None are produced |
 | Leave out user accounts and editable profiles | No new accounts or profiles: sign-in is as in ADR-010 and ADR-018 |
 | Sensitive data is never published or logged, and has private storage and access control, recorded first | Points 3, 6 and 7 |

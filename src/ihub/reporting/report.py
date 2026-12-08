@@ -2,7 +2,7 @@
 
 The Word report follows the parts of the university's quarterly research form (A to J) and
 the slides follow the school's presentation to the Research Board. Both are built from the
-same approved records. Grants, patents and amounts of money are not collected (ADR-019).
+same approved records. Amounts stay in the currency entered; none are converted.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any
 
 from ihub.reporting.models import Entry, EntryKind, Unit
 from ihub.reporting.payloads import ACADEMIC_RANKS
-from ihub.reporting.summary import Quarter, summarise
+from ihub.reporting.summary import Quarter, funding, summarise
 
 NOT_REPORTED = "Not reported"
 NONE = "NONE"  # as the form writes an empty part
@@ -51,6 +51,18 @@ def clean(value: object) -> str:
 def words(value: str) -> str:
     """``needs_repair`` -> ``Needs repair``."""
     return value.replace("_", " ").capitalize()
+
+
+def money(amount: dict[str, Any] | None) -> str:
+    """``{"currency": "ZMW", "amount_minor": 5000050}`` -> ``ZMW 50,000.50``."""
+    if not amount:
+        return ""
+    whole, cents = divmod(amount["amount_minor"], 100)
+    return f"{amount['currency']} {whole:,}.{cents:02d}"
+
+
+def totals(amounts: list[dict[str, Any]]) -> str:
+    return "; ".join(money(amount) for amount in amounts) or "–"
 
 
 @dataclass(frozen=True)
@@ -176,12 +188,25 @@ def build_report(
             ("Total reported", *(str(sum(d[c] for d in returned)) for c in _STAFF_COLUMNS))
         )
 
-    summary_rows, board_activity, condition_rows = [], [], []
+    summary_rows, board_activity, condition_rows, funding_rows = [], [], [], []
     for unit, figure in zip(units, figures["departments"], strict=True):
         projects = _of(entries, unit, EntryKind.PROJECT)
         papers = [d["publication_type"] for d in _of(entries, unit, EntryKind.PUBLICATION)]
         proceedings = papers.count("conference_paper")
         books = papers.count("book") + papers.count("book_chapter")
+        raised = funding([e for e in entries if e.department_id == unit.unit_id])
+        outcomes = raised["grants"]
+        innovations = len(_of(entries, unit, EntryKind.INNOVATION)) - raised["patents"]
+        funding_rows.append(
+            (
+                unit.name,
+                str(outcomes["submitted"]),
+                str(outcomes["awarded"]),
+                str(outcomes["not_awarded"]),
+                totals(raised["awarded"]),
+                totals(raised["project_value"]),
+            )
+        )
         summary_rows.append(
             (
                 unit.name,
@@ -189,7 +214,10 @@ def build_report(
                 str(papers.count("journal_article") + proceedings),
                 str(papers.count("book")),
                 str(papers.count("book_chapter")),
-                str(len(_of(entries, unit, EntryKind.INNOVATION))),
+                str(innovations),
+                str(raised["patents"]),
+                str(sum(outcomes.values())),
+                str(outcomes["awarded"]),
             )
         )
         board_activity.append(
@@ -216,9 +244,24 @@ def build_report(
             _FUNDING[d["funding"]],
             words(d["status"]),
             _dates(d),
+            clean(d.get("funder", "")),
+            money(d.get("total_value")),
+            money(d.get("school_allocation")),
         )
         for unit in units
         for d in _of(entries, unit, EntryKind.PROJECT)
+    ]
+    grant_rows = [
+        (
+            unit.name,
+            clean(d["title"]),
+            clean(d["funder"]),
+            words(d["outcome"]),
+            money(d.get("amount")),
+            clean(d.get("notes", "")),
+        )
+        for unit in units
+        for d in _of(entries, unit, EntryKind.GRANT)
     ]
     equipment_rows = [
         (
@@ -253,10 +296,13 @@ def build_report(
                     "Books",
                     "Book chapters",
                     "Innovations",
+                    "Patents",
+                    "Grant applications",
+                    "Grants awarded",
                 ),
                 summary_rows,
             ),
-            note="Patents, designs, trade marks and grants are not collected in iHub yet.",
+            note="Designs and trade marks are not collected in iHub.",
         ),
         Part(
             "Part C: Details of the research activities",
@@ -269,10 +315,17 @@ def build_report(
                     "Funding",
                     "Stage",
                     "Dates",
+                    "Funder",
+                    "Total value",
+                    "School's share",
                 ),
                 project_rows,
             ),
-            note="Amounts of funding are not collected in iHub yet.",
+            note="Amounts are in the currency entered; none are converted.",
+        ),
+        Part(
+            "Part C (continued): Grant applications",
+            Table(("Department", "Grant", "Funder", "Outcome", "Amount", "Note"), grant_rows),
         ),
         Part(
             "Part D: Research infrastructure status",
@@ -287,12 +340,11 @@ def build_report(
         publications("Part H: Published books", "book"),
         publications("Part I: Published book chapters", "book_chapter"),
         per_department(
-            "Part J: Innovations, products and services",
+            "Part J: Innovations, patents, products and services",
             lambda u: [
                 clean(f"{words(d['innovation_type'])}: {d['title']}. {d.get('description', '')}")
                 for d in _of(entries, u, EntryKind.INNOVATION)
             ],
-            note="Patents are not collected in iHub yet.",
         ),
         publications("Other publications", "other"),
         plans,
@@ -333,6 +385,20 @@ def build_report(
                     "Books and chapters",
                 ),
                 board_activity,
+            ),
+        ),
+        Part(
+            "Research funding",
+            Table(
+                (
+                    "Department",
+                    "Grants waiting",
+                    "Awarded",
+                    "Not awarded",
+                    "Amount awarded",
+                    "Value of projects",
+                ),
+                funding_rows,
             ),
         ),
         Part(
