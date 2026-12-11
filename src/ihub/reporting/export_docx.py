@@ -1,4 +1,7 @@
-"""Writes a quarterly report as a Word document (ADR-020)."""
+"""Writes a quarterly report as an editable Word document (ADR-020, ADR-021).
+
+The layout only: what the report says comes from :func:`ihub.reporting.report.build_report`.
+"""
 
 from __future__ import annotations
 
@@ -7,11 +10,15 @@ import io
 from docx import Document
 from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
+from ihub.reporting.charts import render_all
 from ihub.reporting.report import NONE, Part, Report, clean
 
 MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+CHART_WIDTH = Cm(16)
 
 
 def _landscape(document: Document) -> None:
@@ -41,13 +48,21 @@ def _cover(document: Document, report: Report) -> None:
         line = document.add_paragraph()
         line.add_run(f"{label}: ").bold = True
         line.add_run(clean(value))
-    document.add_paragraph(report.caveat).italic = True
+    document.add_paragraph().add_run(report.caveat).italic = True
+    document.add_paragraph().add_run(report.form_note).italic = True
     for who in ("Assistant Dean (Research)", "Head of School"):
         document.add_paragraph(f"{who}: ______________________   Signature: ______________")
 
 
-def _part(document: Document, part: Part) -> None:
-    document.add_heading(part.title, level=1)
+def _repeat_as_header():
+    """Mark a table's first row to be repeated on every page it runs onto."""
+    element = OxmlElement("w:tblHeader")
+    element.set(qn("w:val"), "true")
+    return element
+
+
+def _part(document: Document, part: Part, level: int, images: dict[str, bytes]) -> None:
+    document.add_heading(part.title, level=level)
     if part.table:
         if part.table.rows:
             table = document.add_table(rows=1, cols=len(part.table.header))
@@ -66,34 +81,30 @@ def _part(document: Document, part: Part) -> None:
         else:
             document.add_paragraph(NONE)
     for department, lines in part.lists:
-        document.add_heading(clean(department), level=2)
+        document.add_heading(clean(department), level=level + 1)
         if lines == [NONE]:
             document.add_paragraph(NONE)
             continue
         for line in lines:
             document.add_paragraph(clean(line), style="List Bullet")
+    if part.chart:
+        document.add_picture(io.BytesIO(images[part.chart.key]), width=CHART_WIDTH)
     if part.note:
-        document.add_paragraph(part.note).italic = True
-
-
-def _repeat_as_header():
-    """Mark a table's first row to be repeated on every page it runs onto."""
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
-
-    element = OxmlElement("w:tblHeader")
-    element.set(qn("w:val"), "true")
-    return element
+        document.add_paragraph().add_run(part.note).italic = True
 
 
 def to_docx(report: Report) -> bytes:
+    images = render_all(report)
     document = Document()
     _landscape(document)
     document.core_properties.title = f"Research progress report, {report.period}"
     document.core_properties.author = "iHub Analytics"
     _cover(document, report)
+    document.add_heading("Summary", level=1)
+    for part in report.summary:
+        _part(document, part, 2, images)
     for part in report.parts:
-        _part(document, part)
+        _part(document, part, 1, images)
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()

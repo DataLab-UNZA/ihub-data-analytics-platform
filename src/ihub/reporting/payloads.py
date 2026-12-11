@@ -106,19 +106,6 @@ Link = Annotated[str, Field(max_length=500), AfterValidator(_web_address)]
 Doi = Annotated[str, Field(max_length=200), AfterValidator(_doi)]
 
 
-class EquipmentCategory(StrEnum):
-    EQUIPMENT = "equipment"
-    INFRASTRUCTURE = "infrastructure"  # laboratories, rooms and buildings
-    LIBRARY = "library"  # libraries and electronic resources
-
-
-class EquipmentStatus(StrEnum):
-    FUNCTIONAL = "functional"
-    NEEDS_REPAIR = "needs_repair"
-    NOT_FUNCTIONAL = "not_functional"
-    UNDER_REHABILITATION = "under_rehabilitation"
-
-
 Count = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 
 
@@ -234,14 +221,6 @@ class Staffing(_Payload):
 ACADEMIC_RANKS = ("professors", "senior_lecturers", "lecturers_phd", "lecturers_without_phd")
 
 
-class Equipment(_Payload):
-    name: Name
-    category: EquipmentCategory
-    quantity: Count
-    status: EquipmentStatus
-    notes: ShortText = ""
-
-
 PAYLOADS: dict[EntryKind, type[_Payload]] = {
     EntryKind.PUBLICATION: Publication,
     EntryKind.PROJECT: Project,
@@ -252,7 +231,6 @@ PAYLOADS: dict[EntryKind, type[_Payload]] = {
     EntryKind.OUTREACH: Outreach,
     EntryKind.PLAN: Plan,
     EntryKind.STAFFING: Staffing,
-    EntryKind.EQUIPMENT: Equipment,
 }
 
 
@@ -270,7 +248,7 @@ def dedupe_key(payload: _Payload) -> str | None:
     """A key shared by two entries describing the same activity, or None if it cannot be told.
 
     A publication is recognised by its DOI, else its title; a project by its title; a grant by
-    title and funder; a conference by title and start date; equipment by category and name.
+    title and funder; a conference by title and start date.
     There is one staffing return for a department and quarter. Notes, plans and the like are
     never treated as duplicates.
     """
@@ -285,8 +263,6 @@ def dedupe_key(payload: _Payload) -> str | None:
             return f"conference:{_words(payload.title)}:{payload.start_date or ''}"
         case Staffing():
             return "staffing"
-        case Equipment():
-            return f"{payload.category}:{_words(payload.name)}"
         case _:
             return None
 

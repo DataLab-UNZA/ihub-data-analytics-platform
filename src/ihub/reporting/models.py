@@ -20,13 +20,12 @@ class EntryKind(StrEnum):
     OUTREACH = "outreach"
     PLAN = "plan"
     STAFFING = "staffing"
-    EQUIPMENT = "equipment"
 
 
 #: Kinds only a head of department may enter, change or copy (ADR-020).
 HEAD_ONLY = frozenset({EntryKind.STAFFING})
 #: Kinds that describe a standing state, so can be copied into the next quarter.
-CARRIED_FORWARD = frozenset({EntryKind.STAFFING, EntryKind.EQUIPMENT})
+CARRIED_FORWARD = frozenset({EntryKind.STAFFING})
 
 
 class EntryStatus(StrEnum):

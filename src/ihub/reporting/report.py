@@ -1,29 +1,43 @@
-"""The content of a quarterly report, independent of the file it is written to (ADR-020).
+"""The content of a quarterly report, independent of the file it is written to (ADR-020, ADR-021).
 
-The Word report follows the parts of the university's quarterly research form (A to J) and
-the slides follow the school's presentation to the Research Board. Both are built from the
-same approved records. Amounts stay in the currency entered; none are converted.
+:func:`build_report` is the one function that gathers what a report says. The Word, PDF, Excel
+and PowerPoint writers each take its :class:`Report` and only lay it out, so the four files
+cannot drift apart. A report holds:
+
+* ``summary``: the dashboard, section by section, from the same figures the dashboard draws;
+* ``parts``: the parts of the university's quarterly research form (A to J; Part D, research
+  infrastructure, is not collected in iHub), listing the approved records behind the figures;
+* ``board``: the sections of the school's presentation to the Research Board.
+
+Amounts stay in the currency entered; none are converted.
 """
 
 from __future__ import annotations
 
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from ihub.reporting.models import Entry, EntryKind, Unit
 from ihub.reporting.payloads import ACADEMIC_RANKS
-from ihub.reporting.summary import Quarter, funding, summarise
+from ihub.reporting.summary import (
+    FUNDING_LABELS,
+    NOT_REPORTED,
+    Quarter,
+    funding,
+    money,
+    quarter_name,
+    summarise,
+    totals,
+)
 
-NOT_REPORTED = "Not reported"
+__all__ = ["NONE", "NOT_REPORTED", "Chart", "Part", "Report", "Series", "Table", "build_report"]
+
 NONE = "NONE"  # as the form writes an empty part
-_FUNDING = {
-    "internal_collaborative": "Internal collaborative",
-    "external_collaborative": "External collaborative",
-    "self_generated": "Self-generated",
-}
+NOTHING_TO_FOLLOW_UP = "Nothing to follow up."
+FORM_NOTE = "Part D of the university's form (research infrastructure) is not collected in iHub."
 _STAFF_COLUMNS = tuple(f"{rank}_{sex}" for rank in ACADEMIC_RANKS for sex in ("female", "male"))
 _STAFF_COLUMNS += ("technical_support", "postdocs", "phd_students", "masters_students")
 _STAFF_HEADINGS = (
@@ -53,18 +67,6 @@ def words(value: str) -> str:
     return value.replace("_", " ").capitalize()
 
 
-def money(amount: dict[str, Any] | None) -> str:
-    """``{"currency": "ZMW", "amount_minor": 5000050}`` -> ``ZMW 50,000.50``."""
-    if not amount:
-        return ""
-    whole, cents = divmod(amount["amount_minor"], 100)
-    return f"{amount['currency']} {whole:,}.{cents:02d}"
-
-
-def totals(amounts: list[dict[str, Any]]) -> str:
-    return "; ".join(money(amount) for amount in amounts) or "–"
-
-
 @dataclass(frozen=True)
 class Table:
     header: tuple[str, ...]
@@ -72,13 +74,32 @@ class Table:
 
 
 @dataclass(frozen=True)
+class Series:
+    name: str
+    values: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Chart:
+    """The data of one chart; :mod:`ihub.reporting.charts` draws it."""
+
+    key: str
+    kind: Literal["radar", "diverging", "donut", "stacked_columns"]
+    title: str
+    categories: tuple[str, ...]
+    series: tuple[Series, ...]
+
+
+@dataclass(frozen=True)
 class Part:
-    """One part of the report: a table, or a list for each department."""
+    """One part of the report: a table, or a list for each department, perhaps with a chart."""
 
     title: str
     table: Table | None = None
     lists: list[tuple[str, list[str]]] = field(default_factory=list)
     note: str = ""
+    chart: Chart | None = None
+    sheet: str = ""  # its sheet's name in Excel (at most 31 characters)
 
 
 @dataclass(frozen=True)
@@ -88,8 +109,10 @@ class Report:
     scope: str
     prepared_on: date
     waiting: int
+    headline: list[dict[str, str]]  # the dashboard's four headline figures
+    summary: list[Part]
     parts: list[Part]
-    board: list[Part]  # the shorter tables of the Research Board slides
+    board: list[Part]
 
     @property
     def caveat(self) -> str:
@@ -97,6 +120,19 @@ class Report:
         if self.waiting:
             text += f" {self.waiting} submitted record(s) still waiting for approval are left out."
         return text
+
+    @property
+    def form_note(self) -> str:
+        return FORM_NOTE
+
+    @property
+    def charts(self) -> list[Chart]:
+        """Every chart once, in the order it first appears."""
+        found: dict[str, Chart] = {}
+        for part in [*self.summary, *self.board]:
+            if part.chart:
+                found.setdefault(part.chart.key, part.chart)
+        return list(found.values())
 
 
 def _of(entries: Sequence[Entry], unit: Unit, kind: EntryKind) -> list[dict[str, Any]]:
@@ -140,19 +176,170 @@ def _other_activity(entries: Sequence[Entry], unit: Unit) -> list[str]:
     return [clean(line) for line in lines]
 
 
+# --- the dashboard, section by section ------------------------------------------------------
+
+
+def _summary(figures: dict[str, Any]) -> tuple[list[Part], dict[str, Chart]]:
+    """The dashboard's cards as parts, and its charts by key."""
+    now = quarter_name(figures["period"])
+    before = quarter_name(figures["previous"]) if figures["previous"] else None
+    activity = figures["activity"]
+    charts: dict[str, Chart] = {}
+
+    series = [Series(now, tuple(row["current"] for row in activity))]
+    header: tuple[str, ...] = ("Kind", now)
+    rows = [(row["label"], str(row["current"])) for row in activity]
+    if before:
+        series.insert(0, Series(before, tuple(row["previous"] for row in activity)))
+        header = ("Kind", before, now)
+        rows = [(row["label"], str(row["previous"]), str(row["current"])) for row in activity]
+    charts["activity"] = Chart(
+        "activity",
+        "radar",
+        "Research activity",
+        tuple(row["label"] for row in activity),
+        tuple(series),
+    )
+    activity_part = Part(
+        "Research activity",
+        Table(header, rows),
+        note="Approved records, compared with the quarter before.",
+        chart=charts["activity"],
+    )
+
+    staffing = figures["staffing"]
+    if staffing:
+        ranks = staffing["ranks"]
+        charts["staffing"] = Chart(
+            "staffing",
+            "diverging",
+            "Academic staff by rank",
+            tuple(row["label"] for row in ranks),
+            (
+                Series("Female", tuple(row["female"] for row in ranks)),
+                Series("Male", tuple(row["male"] for row in ranks)),
+            ),
+        )
+        staff_rows = [(row["label"], str(row["female"]), str(row["male"])) for row in ranks]
+        staff_rows.append(("All ranks", str(staffing["female"]), str(staffing["male"])))
+    else:
+        staff_rows = []
+    staff_part = Part(
+        "Academic staff by rank",
+        Table(("Rank", "Female", "Male"), staff_rows),
+        note="" if staffing else "No approved staffing return for this choice.",
+        chart=charts.get("staffing"),
+    )
+
+    types = figures["publications_by_type"]
+    if any(row["count"] for row in types):
+        charts["publications"] = Chart(
+            "publications",
+            "donut",
+            "Publications by type",
+            tuple(row["label"] for row in types),
+            (Series("Publications", tuple(row["count"] for row in types)),),
+        )
+    publication_part = Part(
+        "Publications by type",
+        Table(("Type", "Publications"), [(row["label"], str(row["count"])) for row in types]),
+        chart=charts.get("publications"),
+    )
+
+    stages = figures["projects_by_stage"]
+    if any(any(row["counts"]) for row in stages["funding"]):
+        charts["projects"] = Chart(
+            "projects",
+            "stacked_columns",
+            "Research projects by stage",
+            tuple(stage["label"] for stage in stages["stages"]),
+            tuple(Series(row["label"], tuple(row["counts"])) for row in stages["funding"]),
+        )
+    project_part = Part(
+        "Research projects by stage",
+        Table(
+            ("Stage", *(row["label"] for row in stages["funding"])),
+            [
+                (stage["label"], *(str(row["counts"][i]) for row in stages["funding"]))
+                for i, stage in enumerate(stages["stages"])
+            ],
+        ),
+        note="Each stage split by how the project is funded.",
+        chart=charts.get("projects"),
+    )
+
+    departments = figures["departments"]
+    summary = [
+        Part(
+            "Key figures",
+            Table(
+                ("Figure", "Value", "Note"),
+                [(h["label"], h["value"], h["note"]) for h in figures["headline"]],
+            ),
+        ),
+        activity_part,
+        staff_part,
+        publication_part,
+        project_part,
+        Part(
+            "Grants, patents and funding",
+            Table(("Item", "Value"), [(f["label"], f["value"]) for f in figures["funding_facts"]]),
+            note="Approved records; amounts in the currency entered, not converted.",
+        ),
+        Part(
+            "Needs attention",
+            lists=[("To follow up", figures["follow_up"] or [NOTHING_TO_FOLLOW_UP])],
+        ),
+        Part(
+            "Departments",
+            Table(
+                (
+                    "Department",
+                    *(row["label"] for row in activity),
+                    "Academic staff",
+                    "Students per academic",
+                ),
+                [
+                    (
+                        clean(d["name"]),
+                        *(str(d["counts"][row["kind"]]) for row in activity),
+                        str(d["staffing"]["academic"]) if d["staffing"] else NOT_REPORTED,
+                        str(d["staffing"]["students_per_academic"] or "–")
+                        if d["staffing"]
+                        else "–",
+                    )
+                    for d in departments
+                ],
+            ),
+            note="Approved records, listed by name (not ranked).",
+        ),
+    ]
+    return summary, charts
+
+
+# --- the whole report -----------------------------------------------------------------------
+
+
 def build_report(
     quarter: Quarter, school: str, prepared_on: date, school_departments: int
 ) -> Report:
     """``school_departments`` says how many the school has, so a part-report is labelled."""
     figures = summarise(quarter)
     units, entries = list(quarter.departments), quarter.current
+    summary, charts = _summary(figures)
 
-    def per_department(title: str, lines, note: str = "") -> Part:
-        return Part(title, lists=[(u.name, lines(u) or [NONE]) for u in units], note=note)
+    def per_department(title: str, sheet: str, lines, note: str = "") -> Part:
+        return Part(
+            title,
+            lists=[(u.name, lines(u) or [NONE]) for u in units],
+            note=note,
+            sheet=sheet,
+        )
 
-    def publications(title: str, *types: str) -> Part:
+    def publications(title: str, sheet: str, *types: str) -> Part:
         return per_department(
             title,
+            sheet,
             lambda u: [
                 citation(d)
                 for d in _of(entries, u, EntryKind.PUBLICATION)
@@ -165,7 +352,7 @@ def build_report(
         returns = _of(entries, unit, EntryKind.STAFFING)
         data = returns[0] if returns else None
         staff_rows.append(
-            (unit.name, *(str(data[c]) if data else "–" for c in _STAFF_COLUMNS))
+            (unit.name, *(str(data[c]) for c in _STAFF_COLUMNS))
             if data
             else (unit.name, NOT_REPORTED, *["–"] * (len(_STAFF_COLUMNS) - 1))
         )
@@ -188,7 +375,7 @@ def build_report(
             ("Total reported", *(str(sum(d[c] for d in returned)) for c in _STAFF_COLUMNS))
         )
 
-    summary_rows, board_activity, condition_rows, funding_rows = [], [], [], []
+    summary_rows, board_activity, funding_rows = [], [], []
     for unit, figure in zip(units, figures["departments"], strict=True):
         projects = _of(entries, unit, EntryKind.PROJECT)
         papers = [d["publication_type"] for d in _of(entries, unit, EntryKind.PUBLICATION)]
@@ -210,7 +397,7 @@ def build_report(
         summary_rows.append(
             (
                 unit.name,
-                *(str(sum(p["funding"] == funding for p in projects)) for funding in _FUNDING),
+                *(str(sum(p["funding"] == kind for p in projects)) for kind in FUNDING_LABELS),
                 str(papers.count("journal_article") + proceedings),
                 str(papers.count("book")),
                 str(papers.count("book_chapter")),
@@ -230,10 +417,6 @@ def build_report(
                 str(books),
             )
         )
-        if _of(entries, unit, EntryKind.EQUIPMENT):
-            condition_rows.append((unit.name, *(str(n) for n in figure["equipment"].values())))
-        else:  # nothing sent: not the same as no equipment
-            condition_rows.append((unit.name, NOT_REPORTED, "–", "–", "–"))
 
     project_rows = [
         (
@@ -241,7 +424,7 @@ def build_report(
             clean(d["title"]),
             clean(d["principal_investigator"]),
             clean(d.get("co_investigators", "")),
-            _FUNDING[d["funding"]],
+            FUNDING_LABELS[d["funding"]],
             words(d["status"]),
             _dates(d),
             clean(d.get("funder", "")),
@@ -263,26 +446,16 @@ def build_report(
         for unit in units
         for d in _of(entries, unit, EntryKind.GRANT)
     ]
-    equipment_rows = [
-        (
-            unit.name,
-            clean(d["name"]),
-            words(d["category"]),
-            str(d["quantity"]),
-            words(d["status"]),
-            clean(d.get("notes", "")),
-        )
-        for unit in units
-        for d in _of(entries, unit, EntryKind.EQUIPMENT)
-    ]
     plans = per_department(
         "Plans for next quarter",
+        "Plans",
         lambda u: [clean(d["description"]) for d in _of(entries, u, EntryKind.PLAN)],
     )
     parts = [
         Part(
             "Part A: Summary of current staffing levels",
             Table(("Department", *_STAFF_HEADINGS), staff_rows),
+            sheet="Part A",
         ),
         Part(
             "Part B: Summary of research activities",
@@ -303,6 +476,7 @@ def build_report(
                 summary_rows,
             ),
             note="Designs and trade marks are not collected in iHub.",
+            sheet="Part B",
         ),
         Part(
             "Part C: Details of the research activities",
@@ -322,40 +496,34 @@ def build_report(
                 project_rows,
             ),
             note="Amounts are in the currency entered; none are converted.",
+            sheet="Part C",
         ),
         Part(
             "Part C (continued): Grant applications",
             Table(("Department", "Grant", "Funder", "Outcome", "Amount", "Note"), grant_rows),
-        ),
-        Part(
-            "Part D: Research infrastructure status",
-            Table(("Department", "Name", "Kind", "Number", "Condition", "Note"), equipment_rows),
+            sheet="Part C grants",
         ),
         per_department(
             "Part E: Other research related activities",
+            "Part E",
             lambda u: _other_activity(entries, u),
         ),
-        publications("Part F: Peer-reviewed publications", "journal_article"),
-        publications("Part G: Publications in conference proceedings", "conference_paper"),
-        publications("Part H: Published books", "book"),
-        publications("Part I: Published book chapters", "book_chapter"),
+        publications("Part F: Peer-reviewed publications", "Part F", "journal_article"),
+        publications(
+            "Part G: Publications in conference proceedings", "Part G", "conference_paper"
+        ),
+        publications("Part H: Published books", "Part H", "book"),
+        publications("Part I: Published book chapters", "Part I", "book_chapter"),
         per_department(
             "Part J: Innovations, patents, products and services",
+            "Part J",
             lambda u: [
                 clean(f"{words(d['innovation_type'])}: {d['title']}. {d.get('description', '')}")
                 for d in _of(entries, u, EntryKind.INNOVATION)
             ],
         ),
-        publications("Other publications", "other"),
+        publications("Other publications", "Other publications", "other"),
         plans,
-    ]
-    attention = figures["attention"]
-    follow_up = [
-        clean(f"Past end date: {p['title']} ({p['department']}, {p['end_date']})")
-        for p in attention["overdue_projects"]
-    ] + [
-        clean(f"{words(e['status'])}: {e['quantity']} x {e['name']} ({e['department']})")
-        for e in attention["equipment_down"]
     ]
     board = [
         Part(
@@ -372,9 +540,12 @@ def build_report(
                 ),
                 board_staff,
             ),
+            chart=charts.get("staffing"),
         ),
+        # Its numbers stand beside the radar, so it has no table of its own.
+        Part("Research activity", note=summary[1].note, chart=charts["activity"]),
         Part(
-            "Research dissemination",
+            "Publications and dissemination",
             Table(
                 (
                     "Department",
@@ -386,9 +557,10 @@ def build_report(
                 ),
                 board_activity,
             ),
+            chart=charts.get("publications"),
         ),
         Part(
-            "Research funding",
+            "Research projects and funding",
             Table(
                 (
                     "Department",
@@ -400,16 +572,13 @@ def build_report(
                 ),
                 funding_rows,
             ),
+            note="Amounts are in the currency entered; none are converted.",
+            chart=charts.get("projects"),
         ),
-        Part(
-            "Research infrastructure (number of items)",
-            Table(
-                ("Department", "Functional", "Needs repair", "Not functional", "Rehabilitation"),
-                condition_rows,
-            ),
-        ),
-        Part("Needs attention", lists=[("To follow up", follow_up or [NONE])]),
-        plans,
+        summary[5],  # grants, patents and funding, as the dashboard lists them
+        summary[7],  # departments
+        Part("Challenges", lists=summary[6].lists),
+        Part("Way forward", lists=plans.lists),
     ]
     ordinal = ("1st", "2nd", "3rd", "4th")[quarter.period.quarter - 1]
     if len(units) == school_departments:
@@ -422,6 +591,8 @@ def build_report(
         scope=scope,
         prepared_on=prepared_on,
         waiting=quarter.waiting,
+        headline=figures["headline"],
+        summary=[replace(part, sheet="Summary") for part in summary],
         parts=parts,
         board=board,
     )

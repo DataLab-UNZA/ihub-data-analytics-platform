@@ -1,62 +1,111 @@
 /**
  * ECharts options for the quarterly dashboard. Pure functions.
  *
- * Two series use one fixed pair that stays apart for colour-blind readers on light and dark
- * surfaces; every chart has a legend, and the same numbers are in the dashboard's tables.
+ * The labels and numbers come from the API's figures (src/ihub/reporting/summary.py), which the
+ * report exports also draw (src/ihub/reporting/charts.py), so the dashboard and the files agree.
+ * The palette is fixed and in this order (checked for colour-blind readers on light and dark
+ * surfaces); a colour follows its entity, never its rank. Every chart has a legend or direct
+ * labels, and the same numbers are in a table beside it.
  */
-import { EQUIPMENT_STATUSES, STAFF_RANKS, kindOf } from '@/config/reporting';
-
-export const PAIR = ['#2893B3', '#C2571A'];
+export const PALETTE = ['#2893B3', '#C2571A', '#6A4CE2', '#008A17', '#E24D8B'];
+export const PAIR = PALETTE.slice(0, 2);
 
 const bar = { type: 'bar', barMaxWidth: 18, itemStyle: { borderRadius: 2 } };
 const grid = { left: 8, right: 24, top: 40, bottom: 8, containLabel: true };
+const valueLabel = { show: true, color: '#8c8c8c', textBorderWidth: 0 };
 
 export const quarterName = (period) => `Q${period.quarter} ${period.year}`;
 
-/** Approved activities by kind, this quarter beside the one before. */
-export function activityOption({ activity, period, previous }) {
-  const series = [{ name: quarterName(period), data: activity.map((row) => row.current) }];
-  if (previous) series.unshift({ name: quarterName(previous), data: activity.map((row) => row.previous) });
-  return {
-    color: previous ? [PAIR[1], PAIR[0]] : [PAIR[0]],
-    grid,
-    legend: { top: 0 },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-    xAxis: { type: 'value', minInterval: 1 },
-    yAxis: { type: 'category', inverse: true, data: activity.map((row) => kindOf(row.kind).label) },
-    series: series.map((item) => ({ ...bar, barGap: '15%', ...item })),
-  };
+/** 1, 2, 5, 10, 20, 50 … at or above `value`: one scale for every spoke of the radar. */
+export function niceCeiling(value) {
+  if (value <= 1) return 1;
+  const step = 10 ** Math.floor(Math.log10(value));
+  return [1, 2, 5, 10].map((n) => n * step).find((n) => n >= value);
 }
 
-/** Academic staff by rank: women to the left of the line, men to the right. */
-export function staffingOption({ ranks }) {
-  const labels = Object.fromEntries(STAFF_RANKS);
+/** Approved activities by kind as a radar: this quarter over the one before, on one scale. */
+export function activityOption({ activity, period, previous }) {
+  const series = [{ name: quarterName(period), value: activity.map((row) => row.current) }];
+  if (previous) series.unshift({ name: quarterName(previous), value: activity.map((row) => row.previous) });
+  const max = niceCeiling(Math.max(...series.flatMap((item) => item.value)));
   return {
     color: PAIR,
-    grid,
     legend: { top: 0 },
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'shadow' },
-      valueFormatter: (value) => String(Math.abs(value)),
+    tooltip: { trigger: 'item' },
+    radar: {
+      center: ['50%', '56%'],
+      radius: '62%',
+      indicator: activity.map((row) => ({ name: row.label, max, min: 0 })),
+      splitNumber: 2,
+      axisName: { color: 'inherit' },
     },
-    xAxis: { type: 'value', minInterval: 1, axisLabel: { formatter: (value) => String(Math.abs(value)) } },
-    yAxis: { type: 'category', inverse: true, data: ranks.map((row) => labels[row.rank]), axisLabel: { width: 130, overflow: 'break' } },
     series: [
-      { ...bar, name: 'Women', stack: 'staff', data: ranks.map((row) => -row.female) },
-      { ...bar, name: 'Men', stack: 'staff', data: ranks.map((row) => row.male) },
+      {
+        type: 'radar',
+        symbolSize: 8,
+        lineStyle: { width: 2 },
+        areaStyle: { opacity: 0.15 },
+        data: series,
+      },
     ],
   };
 }
 
-/** Items of equipment and facilities by condition (one series: the axis names the condition). */
-export function equipmentOption(equipment) {
+/** Academic staff by rank: female to the left of the line, male to the right. */
+export function staffingOption({ ranks }) {
+  const absolute = (value) => String(Math.abs(value));
   return {
-    color: [PAIR[0]],
-    grid: { ...grid, top: 8 },
+    color: PAIR,
+    grid,
+    legend: { top: 0 },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, valueFormatter: absolute },
+    xAxis: { type: 'value', minInterval: 1, axisLabel: { formatter: absolute } },
+    yAxis: { type: 'category', inverse: true, data: ranks.map((row) => row.label), axisLabel: { width: 130, overflow: 'break' } },
+    series: [
+      { ...bar, name: 'Female', stack: 'staff', label: { ...valueLabel, position: 'left', formatter: ({ value }) => absolute(value) }, data: ranks.map((row) => -row.female) },
+      { ...bar, name: 'Male', stack: 'staff', label: { ...valueLabel, position: 'right' }, data: ranks.map((row) => row.male) },
+    ],
+  };
+}
+
+/** Publications by type as a donut; each type keeps its colour, and an empty type has no slice. */
+export function publicationsOption(types) {
+  const total = types.reduce((sum, row) => sum + row.count, 0);
+  return {
+    tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    legend: { orient: 'vertical', right: 0, top: 'middle' },
+    title: { text: String(total), subtext: 'publications', left: '34%', top: '40%', textAlign: 'center' },
+    series: [
+      {
+        type: 'pie',
+        radius: ['45%', '72%'],
+        center: ['35%', '52%'],
+        itemStyle: { borderColor: 'transparent', borderWidth: 2 },
+        label: { show: false },
+        data: types
+          .map((row, index) => ({ name: row.label, value: row.count, itemStyle: { color: PALETTE[index % PALETTE.length] } }))
+          .filter((slice) => slice.value),
+      },
+    ],
+  };
+}
+
+/** Research projects by stage, in columns stacked by how each project is funded. */
+export function projectsOption({ stages, funding }) {
+  return {
+    color: PALETTE,
+    grid,
+    legend: { top: 0 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-    xAxis: { type: 'value', minInterval: 1 },
-    yAxis: { type: 'category', inverse: true, data: EQUIPMENT_STATUSES.map(([, label]) => label) },
-    series: [{ ...bar, name: 'Items', label: { show: true, position: 'right', color: '#8c8c8c', textBorderWidth: 0 }, data: EQUIPMENT_STATUSES.map(([key]) => equipment[key]) }],
+    xAxis: { type: 'category', data: stages.map((stage) => stage.label) },
+    yAxis: { type: 'value', minInterval: 1 },
+    series: funding.map((row) => ({
+      type: 'bar',
+      barMaxWidth: 48,
+      stack: 'projects',
+      name: row.label,
+      itemStyle: { borderColor: 'transparent', borderWidth: 1 },
+      data: row.counts,
+    })),
   };
 }

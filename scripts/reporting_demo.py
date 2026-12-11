@@ -365,13 +365,6 @@ def _sample_activity(department: str, number: int, later: bool) -> list[tuple[st
             project |= {"funder": "Sample partner", "total_value": value}
             project["school_allocation"] = share
         records.append(("project", project))
-    for name, quantity, status in (
-        ("Sample balance", 4 + number, "functional"),
-        ("Sample centrifuge", 2, "needs_repair"),
-        ("Sample oven", 1, "not_functional"),
-    ):
-        item = {"name": name, "category": "equipment", "quantity": quantity, "status": status}
-        records.append(("equipment", item))
     amount = {"currency": ("ZMW", "USD", "EUR")[number % 3], "amount_minor": 2_500_000}
     for index, outcome in enumerate(("submitted", "awarded")[: 1 + later]):
         grant = {

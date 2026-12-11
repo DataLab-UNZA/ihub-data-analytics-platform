@@ -36,7 +36,9 @@ from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
 from ihub.reporting import payloads
 from ihub.reporting.export_docx import to_docx
+from ihub.reporting.export_pdf import to_pdf
 from ihub.reporting.export_pptx import to_pptx
+from ihub.reporting.export_xlsx import to_xlsx
 from ihub.reporting.models import (
     CARRIED_FORWARD,
     EDITABLE,
@@ -59,7 +61,7 @@ from ihub.reporting.summary import Quarter
 #: Returns the units that report: the pilot school and its departments.
 UnitDirectory = Callable[[], list[Unit]]
 MAX_NOTE = 2000
-_WRITERS = {"docx": to_docx, "pptx": to_pptx}
+_WRITERS = {"docx": to_docx, "pdf": to_pdf, "xlsx": to_xlsx, "pptx": to_pptx}
 
 
 class DuplicateActivityError(ConflictError):
@@ -366,14 +368,12 @@ class ReportingService:
     def copy_previous(
         self, principal: Principal, *, period: Period, department_id: str, kind: EntryKind
     ) -> list[Entry]:
-        """Start this quarter's staffing or equipment from last quarter's approved records.
+        """Start this quarter's staffing from last quarter's approved return.
 
         Each copy is a new draft to check and submit. Records already entered are skipped.
         """
         if kind not in CARRIED_FORWARD:
-            raise InvalidRequestError(
-                "Only staffing and equipment carry over to a new quarter.", reason="kind"
-            )
+            raise InvalidRequestError("Only staffing carries over to a new quarter.", reason="kind")
         self._require_may_enter(principal, department_id, kind)
         previous = period.previous()
         if previous is None:
@@ -452,11 +452,11 @@ class ReportingService:
         file_format: str,
         department_id: str | None = None,
     ) -> bytes:
-        """The quarter's report as a Word ("docx") or slide ("pptx") file, and record that
-        it was taken."""
+        """The quarter's report as a Word ("docx"), PDF ("pdf"), Excel ("xlsx") or slide
+        ("pptx") file, and record that it was taken. All four come from one ``build_report``."""
         writer = _WRITERS.get(file_format)
         if writer is None:
-            raise InvalidRequestError("Choose docx or pptx.", reason="format")
+            raise InvalidRequestError("Choose docx, pdf, xlsx or pptx.", reason="format")
         quarter = self.quarter(principal, period, department_id)
         school_id = quarter.departments[0].school_id
         units = self._units()

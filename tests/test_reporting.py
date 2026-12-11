@@ -1,16 +1,21 @@
 """Quarterly reporting (ADR-019): validation, scoped access, the workflow and the audit log."""
 
 import io
+import re
 import shutil
 import sqlite3
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import duckdb
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from pptx import Presentation
+from pypdf import PdfReader
+from pypdf.constants import UserAccessPermissions
 
 from ihub.api.app import create_app
 from ihub.auth.errors import (
@@ -22,7 +27,11 @@ from ihub.auth.errors import (
 )
 from ihub.auth.models import Principal
 from ihub.auth.rbac import ROLE_PERMISSIONS, Permission, Role
-from ihub.reporting import payloads
+from ihub.reporting import charts, payloads
+from ihub.reporting.export_docx import to_docx
+from ihub.reporting.export_pdf import to_pdf
+from ihub.reporting.export_pptx import to_pptx
+from ihub.reporting.export_xlsx import to_xlsx
 from ihub.reporting.factory import build_reporting_service, mart_units
 from ihub.reporting.limits import RateLimiter
 from ihub.reporting.models import (
@@ -34,6 +43,7 @@ from ihub.reporting.models import (
     Unit,
     UnitRole,
 )
+from ihub.reporting.report import build_report
 from ihub.reporting.service import DuplicateActivityError, ReportingService
 from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.reporting.store import EntryQuery
@@ -718,10 +728,9 @@ def test_the_api_limits_changes_but_not_reading(api) -> None:
     assert admin.get("/api/reporting/me").status_code == 200
 
 
-# --- staffing and equipment (ADR-020) ------------------------------------------------------------
+# --- staffing (ADR-020) --------------------------------------------------------------------------
 
 STAFFING = {name: 1 for name in payloads.Staffing.model_fields}
-MICROSCOPE = {"name": "Microscope", "category": "equipment", "quantity": 4, "status": "functional"}
 
 
 @pytest.mark.parametrize(
@@ -761,14 +770,10 @@ def test_only_a_head_reports_staffing(world: World) -> None:
     assert done.status is EntryStatus.APPROVED
 
 
-def test_one_staffing_return_and_one_record_per_item(world: World) -> None:
+def test_one_staffing_return_per_quarter(world: World) -> None:
     world.create(who=world.head, kind=EntryKind.STAFFING, data=STAFFING)
     with pytest.raises(DuplicateActivityError, match="already has a staffing return"):
         world.create(who=world.head, kind=EntryKind.STAFFING, data={**STAFFING, "postdocs": 9})
-    world.create(kind=EntryKind.EQUIPMENT, data=MICROSCOPE)
-    with pytest.raises(DuplicateActivityError):
-        world.create(kind=EntryKind.EQUIPMENT, data={**MICROSCOPE, "name": "  microscope "})
-    world.create(kind=EntryKind.EQUIPMENT, data={**MICROSCOPE, "category": "library"})
 
 
 def _approve(world: World, entry, author, reviewer):
@@ -776,20 +781,26 @@ def _approve(world: World, entry, author, reviewer):
     return world.service.review(reviewer, entry.entry_id, version=sent.version, approve=True)
 
 
-def test_last_quarters_approved_records_can_be_copied(world: World) -> None:
+def test_last_quarters_approved_staffing_can_be_copied(world: World) -> None:
     q1 = Period(2027, 1)  # the quarter before it is in the previous year
-    approved = world.create(kind=EntryKind.EQUIPMENT, data=MICROSCOPE)
-    _approve(world, approved, world.author, world.head)
-    world.create(kind=EntryKind.EQUIPMENT, data={**MICROSCOPE, "name": "Unapproved oven"})
     copy = lambda who: world.service.copy_previous(  # noqa: E731
-        who, period=q1, department_id=CHEM.unit_id, kind=EntryKind.EQUIPMENT
+        who, period=q1, department_id=CHEM.unit_id, kind=EntryKind.STAFFING
     )
-    copies = copy(world.coauthor)
-    assert [(c.data["name"], c.status, c.period) for c in copies] == [
-        ("Microscope", EntryStatus.DRAFT, q1)
+    world.create(who=world.head, kind=EntryKind.STAFFING, data=STAFFING)  # never approved
+    assert copy(world.head) == []
+    world.service.delete(
+        world.head, world.service.entries(world.head, mine=True)[0].entry_id, version=1
+    )
+    approved = world.create(
+        who=world.head, kind=EntryKind.STAFFING, data={**STAFFING, "postdocs": 4}
+    )
+    _approve(world, approved, world.head, world.dean)
+    copies = copy(world.head)
+    assert [(c.data["postdocs"], c.status, c.period) for c in copies] == [
+        (4, EntryStatus.DRAFT, q1)
     ]
-    assert copy(world.coauthor) == []  # nothing twice
-    for who in (world.outsider, world.physicist, world.dean):
+    assert copy(world.head) == []  # nothing twice
+    for who in (world.author, world.outsider, world.physicist, world.dean):
         with pytest.raises(PermissionDeniedError):
             copy(who)
 
@@ -807,14 +818,14 @@ def test_copying_keeps_to_the_rules(world: World) -> None:
     world.service.set_period_status(
         world.dean, Period(2027, 1), SCHOOL.unit_id, PeriodStatus.LOCKED
     )
-    entry = world.create(kind=EntryKind.EQUIPMENT, data=MICROSCOPE)
-    _approve(world, entry, world.author, world.head)
+    entry = world.create(who=world.head, kind=EntryKind.STAFFING, data=STAFFING)
+    _approve(world, entry, world.head, world.dean)
     with pytest.raises(ConflictError):
         world.service.copy_previous(
-            world.author,
+            world.head,
             period=Period(2027, 1),
             department_id=CHEM.unit_id,
-            kind=EntryKind.EQUIPMENT,
+            kind=EntryKind.STAFFING,
         )
 
 
@@ -824,12 +835,11 @@ def test_copying_over_the_api(api) -> None:
         "/api/reporting/assignments",
         json={"user_id": staff_id, "unit_id": CHEM.unit_id, "role": "contributor"},
     )
-    body = {"year": 2026, "quarter": 4, "department_id": CHEM.unit_id, "kind": "equipment"}
-    assert staff.post("/api/reporting/copy-previous", json=body).json() == {"copied": 0}
-    assert (
-        staff.post("/api/reporting/copy-previous", json={**body, "kind": "staffing"}).status_code
-        == 403
-    )
+    body = {"year": 2026, "quarter": 4, "department_id": CHEM.unit_id, "kind": "staffing"}
+    assert staff.post("/api/reporting/copy-previous", json=body).status_code == 403
+    assert admin.post("/api/reporting/copy-previous", json=body).status_code == 403  # not a head
+    equipment = {**body, "kind": "equipment"}  # no longer collected (ADR-021)
+    assert staff.post("/api/reporting/copy-previous", json=equipment).status_code == 422
 
 
 # --- the quarter's figures (ADR-020) -------------------------------------------------------------
@@ -896,19 +906,12 @@ def test_staffing_is_added_up_and_missing_is_not_zero(world: World) -> None:
     assert physics["staffing"]["students_per_academic"] is None  # no division by zero
 
 
-def test_overdue_projects_and_equipment_out_of_use_need_attention(world: World) -> None:
+def test_overdue_projects_need_attention(world: World) -> None:
     _record(world, EntryKind.PROJECT, PROJECT)
     _record(world, EntryKind.PROJECT, {**PROJECT, "title": "On time", "end_date": "2026-12-31"})
-    _record(world, EntryKind.EQUIPMENT, MICROSCOPE)
-    _record(
-        world,
-        EntryKind.EQUIPMENT,
-        {**MICROSCOPE, "name": "Oven", "quantity": 2, "status": "not_functional"},
-    )
     figures = summarise(world.service.quarter(world.head, Q4))
     assert [p["title"] for p in figures["attention"]["overdue_projects"]] == ["Late study"]
-    assert [e["name"] for e in figures["attention"]["equipment_down"]] == ["Oven"]
-    assert figures["equipment"]["functional"] == 4 and figures["equipment"]["not_functional"] == 2
+    assert 'Past its end date but still "ongoing": Late study' in figures["follow_up"][0]
     assert last_day(Period(2026, 1)).isoformat() == "2026-03-31"
     assert last_day(Q4).isoformat() == "2026-12-31"
 
@@ -962,14 +965,14 @@ def _slide_text(content: bytes) -> str:
 def test_the_word_report_has_every_part_and_only_approved_records(world: World) -> None:
     _record(world, EntryKind.PUBLICATION, PAPER)
     _record(world, EntryKind.STAFFING, STAFFING)
-    _record(world, EntryKind.EQUIPMENT, MICROSCOPE)
     _record(world, EntryKind.PROJECT, PROJECT)
     _record(world, EntryKind.COLLABORATION, {"partner": "Waiting partner"}, approve=False)
     world.create(kind=EntryKind.OUTREACH, data={"title": "Private draft"})
     text = _word_text(world.service.export(world.dean, Q4, "docx"))
-    for part in "ABCDEFGHIJ":
+    for part in "ABCEFGHIJ":
         assert f"Part {part}:" in text
-    for expected in (PAPER["title"], "Microscope", "Late study", "All departments of the school"):
+    assert "Part D:" not in text and "Part D of the university's form" in text  # said once
+    for expected in (PAPER["title"], "Late study", "All departments of the school"):
         assert expected in text
     assert "1 submitted record(s) still waiting" in text
     assert "Waiting partner" not in text and "Private draft" not in text
@@ -985,9 +988,9 @@ def test_the_slides_hold_the_same_figures(world: World) -> None:
     content = world.service.export(world.dean, Q4, "pptx")
     text = _slide_text(content)
     assert "Staff and postgraduate students" in text and CHEM.name in text
-    assert "Not reported" in text  # a department with no equipment is not shown as zero
+    assert "Not reported" in text  # a department with no staffing return is not shown as zero
     assert all(f"Plan number {number}." in text for number in range(25))  # nothing cut off
-    assert "Plans for next quarter (continued)" in text
+    assert "Way forward (continued)" in text
 
 
 def test_a_heads_report_covers_only_their_department_and_says_so(world: World) -> None:
@@ -1029,7 +1032,7 @@ def test_exports_over_the_api(api) -> None:
     query = {"year": 2026, "quarter": 4, "format": "docx"}
     assert anonymous.get("/api/reporting/export", params=query).status_code == 401
     assert staff.get("/api/reporting/export", params=query).status_code == 403
-    bad = admin.get("/api/reporting/export", params={**query, "format": "pdf"})
+    bad = admin.get("/api/reporting/export", params={**query, "format": "exe"})
     assert bad.status_code in (400, 422)
     response = admin.get("/api/reporting/export", params=query)
     assert response.status_code == 200 and response.content[:2] == b"PK"
@@ -1082,4 +1085,250 @@ def test_the_reports_show_grants_patents_and_amounts(world: World) -> None:
     ):
         assert expected in word, expected
     slides = _slide_text(world.service.export(world.dean, Q4, "pptx"))
-    assert "Research funding" in slides and "USD 25,000.00; ZMW 50,000.50" in slides
+    assert "Research projects and funding" in slides
+    assert "USD 25,000.00; ZMW 50,000.50" in slides
+
+
+# --- four formats from one report, and the charts (ADR-021) --------------------------------------
+
+
+def _pdf_text(content: bytes) -> str:
+    reader = PdfReader(io.BytesIO(content))
+    if reader.is_encrypted:
+        reader.decrypt("")
+    return "\n".join(page.extract_text() for page in reader.pages)
+
+
+def _xlsx_text(content: bytes) -> str:
+    book = load_workbook(io.BytesIO(content))
+    return "\n".join(
+        str(cell.value)
+        for sheet in book.worksheets
+        for row in sheet.iter_rows()
+        for cell in row
+        if cell.value is not None
+    )
+
+
+WRITERS = {"docx": to_docx, "pdf": to_pdf, "xlsx": to_xlsx, "pptx": to_pptx}
+READERS = {"docx": _word_text, "pdf": _pdf_text, "xlsx": _xlsx_text, "pptx": _slide_text}
+
+
+def _squeezed(text: str) -> str:
+    """Text without spaces or line breaks, as a PDF or a narrow table cell may wrap it."""
+    return "".join(text.split())
+
+
+def _full_quarter(world: World) -> None:
+    _fund(world)
+    _record(world, EntryKind.STAFFING, {**STAFFING, "professors_female": 3})
+    _record(world, EntryKind.PUBLICATION, PAPER)
+    _record(
+        world,
+        EntryKind.PUBLICATION,
+        {**PAPER, "title": "A chapter", "doi": None, "publication_type": "book_chapter"},
+        department=PHYS,
+    )
+    _record(world, EntryKind.PUBLICATION, {**PAPER, "doi": "10.1000/old"}, period=Period(2026, 3))
+    talk = {"title": "AfriChem", "scope": "local", "role": "presented"}
+    _record(world, EntryKind.CONFERENCE, talk)
+    _record(world, EntryKind.PLAN, {"description": "Hold a departmental seminar"})
+
+
+def _report(world: World, who=None):
+    quarter = world.service.quarter(who or world.dean, Q4)
+    return build_report(quarter, SCHOOL.name, date(2026, 12, 8), 2)
+
+
+def test_all_four_formats_hold_every_figure_and_record_of_the_report(world: World) -> None:
+    _full_quarter(world)
+    report = _report(world)
+    texts = {name: _squeezed(read(WRITERS[name](report))) for name, read in READERS.items()}
+    for part in report.summary:  # the dashboard: in every file, the slides included
+        rows = part.table.rows if part.table else []
+        cells = [cell for row in rows for cell in row]
+        cells += [line for _, lines in part.lists for line in lines]
+        for name, text in texts.items():
+            for cell in cells:
+                assert _squeezed(cell) in text, (name, part.title, cell)
+    for part in report.parts:  # the form's parts: in Word, PDF and Excel
+        rows = part.table.rows if part.table else []
+        cells = [cell for row in rows for cell in row]
+        cells += [line for _, lines in part.lists for line in lines]
+        for name in ("docx", "pdf", "xlsx"):
+            assert _squeezed(part.title) in texts[name], (name, part.title)
+            for cell in cells:
+                assert _squeezed(cell) in texts[name], (name, part.title, cell)
+    for part in report.board:  # the Research Board's tables: in the slides
+        for row in part.table.rows if part.table else []:
+            for cell in row:
+                assert _squeezed(cell) in texts["pptx"], (part.title, cell)
+
+
+def test_every_figure_the_dashboard_shows_is_in_every_export(world: World) -> None:
+    _full_quarter(world)
+    figures = summarise(world.service.quarter(world.dean, Q4))
+    shown = [
+        *(f"{h['label']} {h['value']} {h['note']}" for h in figures["headline"]),
+        *(f"{f['label']} {f['value']}" for f in figures["funding_facts"]),
+        *figures["follow_up"],
+        *(f"{row['label']} {row['current']}" for row in figures["activity"]),
+        *(f"{row['label']} {row['female']} {row['male']}" for row in figures["staffing"]["ranks"]),
+        *(f"{row['label']} {row['count']}" for row in figures["publications_by_type"]),
+        *(d["name"] for d in figures["departments"]),
+    ]
+    for name, read in READERS.items():
+        text = _squeezed(read(world.service.export(world.dean, Q4, name)))
+        for words in shown:
+            for word in words.split():
+                assert _squeezed(word) in text, (name, words)
+
+
+def test_the_workbook_has_a_summary_then_a_sheet_for_each_part(world: World) -> None:
+    hostile = '=HYPERLINK("http://evil.example","x")'
+    _record(world, EntryKind.PROJECT, {**PROJECT, "title": hostile})
+    _record(world, EntryKind.STAFFING, STAFFING)
+    book = load_workbook(io.BytesIO(world.service.export(world.dean, Q4, "xlsx")))
+    assert book.sheetnames == [
+        "Summary",
+        "Part A",
+        "Part B",
+        "Part C",
+        "Part C grants",
+        "Part E",
+        "Part F",
+        "Part G",
+        "Part H",
+        "Part I",
+        "Part J",
+        "Other publications",
+        "Plans",
+    ]
+    assert book["Part A"]["A1"].value == "Part A: Summary of current staffing levels"
+    cells = [c for row in book["Part C"].iter_rows() for c in row if c.value == hostile]
+    assert cells and all(c.data_type == "s" for c in cells)  # text, never a formula
+    assert book["Part A"]["B3"].value == 1  # a whole number is a number
+    assert book["Summary"]._images  # the charts sit beside their tables
+
+
+def test_the_pdf_is_read_only_and_readable(world: World) -> None:
+    _full_quarter(world)
+    content = world.service.export(world.dean, Q4, "pdf")
+    assert content.startswith(b"%PDF")
+    reader = PdfReader(io.BytesIO(content))
+    assert reader.is_encrypted and reader.decrypt("")  # opens without a password
+    assert not reader.user_access_permissions & UserAccessPermissions.MODIFY
+    assert reader.user_access_permissions & UserAccessPermissions.PRINT
+    text = _pdf_text(content)
+    assert "Part A: Summary of current staffing levels" in text and "Part D:" not in text
+
+
+def test_the_slides_follow_the_research_board_presentation(world: World) -> None:
+    _full_quarter(world)
+    show = Presentation(io.BytesIO(world.service.export(world.dean, Q4, "pptx")))
+    titles = [slide.shapes.title.text for slide in show.slides]
+    assert titles == [
+        "Research progress report\n4th quarter 2026",
+        "Outline",
+        "Key figures",
+        "Staff and postgraduate students",
+        "Staff and postgraduate students: by department",
+        "Research activity",
+        "Publications and dissemination",
+        "Publications and dissemination: by department",
+        "Research projects and funding",
+        "Research projects and funding: by department",
+        "Grants, patents and funding",
+        "Departments",
+        "Challenges",
+        "Way forward",
+        "Thank you",
+    ]
+    assert "Assistant Dean (Research)" in _slide_text(_bytes(show))
+    pictures = [s for slide in show.slides for s in slide.shapes if s.shape_type == 13]
+    assert len(pictures) == 4  # staffing, radar, donut and columns
+
+
+def _bytes(show) -> bytes:
+    buffer = io.BytesIO()
+    show.save(buffer)
+    return buffer.getvalue()
+
+
+def test_each_chart_is_drawn_and_the_radar_shares_one_scale(world: World) -> None:
+    _full_quarter(world)
+    report = _report(world)
+    assert [(c.key, c.kind) for c in report.charts] == [
+        ("activity", "radar"),
+        ("staffing", "diverging"),
+        ("publications", "donut"),
+        ("projects", "stacked_columns"),
+    ]
+    for chart in report.charts:
+        assert charts.render(chart).startswith(b"\x89PNG")
+    assert charts._nice_ceiling(0) == 1 and charts._nice_ceiling(7) == 10
+    assert charts._nice_ceiling(12) == 20 and charts._nice_ceiling(50) == 50
+
+
+def test_an_empty_quarter_still_exports_without_charts_it_cannot_draw(world: World) -> None:
+    report = _report(world)
+    assert [c.key for c in report.charts] == ["activity"]  # nothing else to draw
+    for name, read in READERS.items():
+        text = read(WRITERS[name](report))
+        assert "Nothing to follow up." in text or "No approved staffing return" in text, name
+
+
+def test_staff_are_counted_as_female_and_male(world: World) -> None:
+    _record(world, EntryKind.STAFFING, STAFFING)
+    report = _report(world)
+    assert [s.name for s in report.charts[1].series] == ["Female", "Male"]
+    for name, read in READERS.items():
+        text = read(world.service.export(world.dean, Q4, name))
+        assert "Female" in text and "Male" in text, name
+        assert not re.search(r"\b(Women|Men|women|men)\b", text), name
+
+
+def test_equipment_is_no_longer_collected(world: World, api) -> None:
+    with pytest.raises(ValueError):
+        world.create(kind=EntryKind("equipment"), data={})
+    _, admin, _, _ = api
+    body = {
+        "year": 2026,
+        "quarter": 4,
+        "department_id": CHEM.unit_id,
+        "kind": "equipment",
+        "data": {"name": "Microscope", "quantity": 1, "status": "functional"},
+    }
+    assert admin.post("/api/reporting/entries", json=body).status_code == 422
+    figures = admin.get("/api/reporting/summary", params={"year": 2026, "quarter": 4}).json()
+    assert "equipment" not in figures and "equipment_down" not in figures["attention"]
+
+
+def test_equipment_recorded_before_is_left_in_the_store_unread(world: World) -> None:
+    entry = world.create()
+    with sqlite3.connect(world.path) as con:
+        row = con.execute("SELECT * FROM entries WHERE entry_id = ?", [entry.entry_id]).fetchone()
+        con.execute(
+            f"INSERT INTO entries VALUES ({', '.join('?' * len(row))})",
+            ["old-equipment", *row[1:5], "equipment", *row[6:9], "equipment:oven", *row[10:]],
+        )
+    assert [e.entry_id for e in world.service.entries(world.author)] == [entry.entry_id]
+    with sqlite3.connect(world.path) as con:  # kept, not deleted
+        assert con.execute("SELECT count(*) FROM entries").fetchone()[0] == 2
+
+
+def test_the_api_offers_the_four_formats(api) -> None:
+    _, admin, _, _ = api
+    types = {
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pdf": "application/pdf",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    }
+    for name, media_type in types.items():
+        response = admin.get(
+            "/api/reporting/export", params={"year": 2026, "quarter": 4, "format": name}
+        )
+        assert response.status_code == 200, name
+        assert response.headers["content-type"] == media_type
+        assert response.headers["content-disposition"].endswith(f'-2026-Q4.{name}"')

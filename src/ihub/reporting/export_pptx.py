@@ -1,6 +1,8 @@
-"""Writes the Research Board slides of a quarter as a PowerPoint file (ADR-020).
+"""Writes a quarter's presentation to the Research Board as a PowerPoint file (ADR-020, ADR-021).
 
-Long tables and lists run onto further slides, so nothing is cut off.
+Laid out as the Assistant Dean (Research) presents it: a title slide, an outline, the key
+figures, then each section (its chart, then its table), the challenges, the way forward and a
+closing slide. Long tables and lists run onto further slides, so nothing is cut off.
 """
 
 from __future__ import annotations
@@ -10,17 +12,24 @@ from collections.abc import Iterator, Sequence
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches, Pt
 
+from ihub.reporting.charts import render_all
 from ihub.reporting.report import NONE, Part, Report, Table, clean
 
 MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 ROWS_PER_SLIDE = 9
 LINES_PER_SLIDE = 10
 MAX_LINE = 220
+KEY_FIGURES = "Key figures"
+CLOSING = "Thank you"
 _WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 _BRAND = RGBColor(0x1F, 0x7A, 0x96)
 _INK = RGBColor(0x22, 0x22, 0x22)
+_MUTED = RGBColor(0x66, 0x66, 0x66)
+_TILE = RGBColor(0xEE, 0xF5, 0xF8)
 _TITLE_ONLY, _TITLE_SLIDE = 5, 0  # layouts of the default template
 
 
@@ -38,6 +47,17 @@ def _slide(show: Presentation, title: str):
     heading.text_frame.paragraphs[0].runs[0].font.size = Pt(28)
     heading.text_frame.paragraphs[0].runs[0].font.color.rgb = _BRAND
     return slide
+
+
+def _textbox(slide, left, top, width, height, lines: Sequence[str], size: int = 15):
+    frame = slide.shapes.add_textbox(left, top, width, height).text_frame
+    frame.word_wrap = True
+    for index, line in enumerate(lines):
+        paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        paragraph.text = line
+        paragraph.font.size = Pt(size)
+        paragraph.space_after = Pt(6)
+    return frame
 
 
 def _table(show: Presentation, title: str, table: Table) -> None:
@@ -77,39 +97,141 @@ def _lists(show: Presentation, part: Part) -> None:
     ] or [NONE]
     for number, chunk in enumerate(_chunks(lines, LINES_PER_SLIDE)):
         slide = _slide(show, part.title if number == 0 else f"{part.title} (continued)")
-        frame = slide.shapes.add_textbox(
-            Inches(0.6), Inches(1.4), show.slide_width - Inches(1.2), Inches(5.6)
-        ).text_frame
-        frame.word_wrap = True
-        for index, line in enumerate(chunk):
-            paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+        bullets = []
+        for line in chunk:
             text = clean(line).replace("\n", " ")
-            paragraph.text = f"• {text[:MAX_LINE]}{'…' if len(text) > MAX_LINE else ''}"
-            paragraph.font.size = Pt(15)
-            paragraph.space_after = Pt(6)
+            bullets.append(f"• {text[:MAX_LINE]}{'…' if len(text) > MAX_LINE else ''}")
+        _textbox(
+            slide, Inches(0.6), Inches(1.4), show.slide_width - Inches(1.2), Inches(5.6), bullets
+        )
 
 
-def to_pptx(report: Report) -> bytes:
-    show = Presentation()
-    show.slide_width, show.slide_height = Inches(13.333), Inches(7.5)
-    show.core_properties.title = f"Research progress report, {report.period}"
-    show.core_properties.author = "iHub Analytics"
+def _numbers(slide, table: Table, left, top, width) -> None:
+    """The numbers a chart draws, in a small table beside it."""
+    grid = slide.shapes.add_table(
+        len(table.rows) + 1, len(table.header), left, top, width, Inches(0.35)
+    ).table
+    for r, row in enumerate([table.header, *table.rows]):
+        for c, text in enumerate(row):
+            cell = grid.cell(r, c)
+            cell.text = clean(text)
+            font = cell.text_frame.paragraphs[0].font
+            font.size = Pt(11)
+            font.color.rgb = _WHITE if r == 0 else _INK
+            if r == 0:
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = _BRAND
+
+
+def _chart(show: Presentation, part: Part, png: bytes, numbers: Table | None) -> None:
+    """The chart on the left, its numbers on the right."""
+    slide = _slide(show, part.title)
+    width = Inches(7.8)
+    slide.shapes.add_picture(io.BytesIO(png), Inches(0.4), Inches(1.4), width)
+    if numbers is not None:
+        _numbers(slide, numbers, Inches(8.5), Inches(1.6), show.slide_width - Inches(9))
+    if part.note:
+        _textbox(
+            slide,
+            Inches(0.6),
+            show.slide_height - Inches(0.8),
+            show.slide_width - Inches(1.2),
+            Inches(0.5),
+            [part.note],
+            12,
+        ).paragraphs[0].font.color.rgb = _MUTED
+
+
+def _cover(show: Presentation, report: Report) -> None:
     cover = show.slides.add_slide(show.slide_layouts[_TITLE_SLIDE])
     title, subtitle = cover.shapes.title, cover.placeholders[1]
-    for shape, top, height in ((title, 1.6, 1.8), (subtitle, 3.8, 2.6)):
+    for shape, top, height in ((title, 1.4, 1.8), (subtitle, 3.5, 3.0)):
         shape.left, shape.top = Inches(1), Inches(top)
         shape.width, shape.height = show.slide_width - Inches(2), Inches(height)
     title.text = f"Research progress report\n{report.period}"
     subtitle.text = "\n".join(
-        [clean(report.school), "Presentation to the Research Board", report.scope, report.caveat]
+        [
+            clean(report.school),
+            "Presentation to the Research Board",
+            "Assistant Dean (Research)",
+            report.scope,
+            report.caveat,
+        ]
     )
     for paragraph in subtitle.text_frame.paragraphs:
         paragraph.font.size = Pt(18)
+
+
+def _outline(show: Presentation, report: Report) -> None:
+    slide = _slide(show, "Outline")
+    sections = [KEY_FIGURES, *(part.title for part in report.board)]
+    lines = [f"{number}. {title}" for number, title in enumerate(sections, start=1)]
+    _textbox(slide, Inches(0.8), Inches(1.4), Inches(8), Inches(5), lines, 20)
+    _textbox(
+        slide,
+        Inches(0.6),
+        show.slide_height - Inches(0.8),
+        show.slide_width - Inches(1.2),
+        Inches(0.5),
+        [report.form_note],
+        12,
+    ).paragraphs[0].font.color.rgb = _MUTED
+
+
+def _key_figures(show: Presentation, report: Report) -> None:
+    slide = _slide(show, KEY_FIGURES)
+    gap, top = Inches(0.3), Inches(1.8)
+    width = (show.slide_width - Inches(1) - gap * (len(report.headline) - 1)) // len(
+        report.headline
+    )
+    for index, figure in enumerate(report.headline):
+        left = Inches(0.5) + index * (width + gap)
+        tile = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, left, top, width, Inches(3))
+        tile.fill.solid()
+        tile.fill.fore_color.rgb = _TILE
+        tile.line.fill.background()
+        frame = tile.text_frame
+        frame.word_wrap = True
+        for number, (text, size, colour) in enumerate(
+            (
+                (figure["label"], 16, _INK),
+                (figure["value"], 40, _BRAND),
+                (figure["note"], 12, _MUTED),
+            )
+        ):
+            paragraph = frame.paragraphs[0] if number == 0 else frame.add_paragraph()
+            paragraph.text = clean(text)
+            paragraph.alignment = PP_ALIGN.CENTER
+            paragraph.font.size = Pt(size)
+            paragraph.font.bold = number == 1
+            paragraph.font.color.rgb = colour
+
+
+def _closing(show: Presentation) -> None:
+    slide = _slide(show, CLOSING)
+    _textbox(
+        slide, Inches(0.8), Inches(2.6), Inches(11), Inches(1.5), ["Questions and discussion"], 28
+    )
+
+
+def to_pptx(report: Report) -> bytes:
+    images = render_all(report)
+    show = Presentation()
+    show.slide_width, show.slide_height = Inches(13.333), Inches(7.5)
+    show.core_properties.title = f"Research progress report, {report.period}"
+    show.core_properties.author = "iHub Analytics"
+    _cover(show, report)
+    _outline(show, report)
+    _key_figures(show, report)
+    numbers = {part.chart.key: part.table for part in report.summary if part.chart}
     for part in report.board:
+        if part.chart:
+            _chart(show, part, images[part.chart.key], numbers[part.chart.key])
         if part.table:
-            _table(show, part.title, part.table)
-        else:
+            _table(show, f"{part.title}: by department" if part.chart else part.title, part.table)
+        if part.lists:
             _lists(show, part)
+    _closing(show)
     buffer = io.BytesIO()
     show.save(buffer)
     return buffer.getvalue()
