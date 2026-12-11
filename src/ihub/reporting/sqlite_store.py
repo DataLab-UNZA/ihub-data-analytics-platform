@@ -164,10 +164,13 @@ class SqliteReportingStore:
         )
 
     def _entries(self, con: sqlite3.Connection, where: str, params: list[Any]) -> list[Entry]:
+        # Rows of a kind no longer collected (equipment, ADR-021) stay in the file, unread, so
+        # nothing is deleted behind the audit log's back.
+        known = [kind.value for kind in EntryKind]
         rows = con.execute(
-            f"SELECT {_COLUMNS} FROM entries WHERE {where} "  # noqa: S608 - fixed clauses
-            "ORDER BY updated_at DESC, entry_id",
-            params,
+            f"SELECT {_COLUMNS} FROM entries WHERE ({where}) "  # noqa: S608 - fixed clauses
+            f"AND kind IN ({_marks(len(known))}) ORDER BY updated_at DESC, entry_id",
+            [*params, *known],
         ).fetchall()
         linked: dict[str, set[str]] = {}
         ids = [row[0] for row in rows]

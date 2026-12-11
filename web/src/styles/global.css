@@ -3149,4 +3149,14 @@ a.bar-list__label {
   font-size: 13px;
 }
 
-.reporting-charts + .card { margin-bottom: 16px; }
+.reporting-charts ~ .card:not(:last-child) { margin-bottom: 16px; }
+
+/* The numbers each quarterly chart draws, under the chart. */
+.reporting-numbers { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 13px; }
+.reporting-numbers th,
+.reporting-numbers td { padding: 4px 8px; border-bottom: 1px solid var(--divider); text-align: left; font-weight: 400; }
+.reporting-numbers thead th { color: var(--muted); }
+.reporting-numbers .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* A format in the "Download report" menu: its name, and what the file is for. */
+.reporting-format { display: grid; line-height: 1.3; }

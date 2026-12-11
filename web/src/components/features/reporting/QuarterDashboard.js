@@ -2,54 +2,28 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Alert, App, Button, Empty, Select, Spin, Table } from 'antd';
-import { FilePptOutlined, FileWordOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Dropdown, Empty, Select, Spin, Table } from 'antd';
+import { DownloadOutlined, FileExcelOutlined, FilePdfOutlined, FilePptOutlined, FileWordOutlined } from '@ant-design/icons';
 import EChart from '@/components/charts/EChart';
 import { bff, download } from '@/components/features/explore/client';
 import Card, { CardHeader } from '@/components/ui/Card';
 import KpiGrid from '@/components/ui/Kpi';
-import { EQUIPMENT_STATUSES, KINDS } from '@/config/reporting';
-import { formatMoney } from '@/lib/reporting';
-import { activityOption, equipmentOption, quarterName, staffingOption } from '@/lib/reporting-charts';
+import { activityOption, projectsOption, publicationsOption, quarterName, staffingOption } from '@/lib/reporting-charts';
 
 const FIRST_YEAR = 2025;
-const sum = (values) => values.reduce((total, value) => total + value, 0);
-const conditionName = Object.fromEntries(EQUIPMENT_STATUSES);
 
-function headline(data) {
-  const count = (kind) => data.activity.find((row) => row.kind === kind);
-  const change = ({ current, previous }) =>
-    data.previous ? `${current - previous >= 0 ? '+' : ''}${current - previous} on ${quarterName(data.previous)}` : 'No earlier quarter';
-  const { staffing, departments } = data;
-  const items = sum(Object.values(data.equipment));
-  return [
-    { label: 'Publications', value: count('publication').current, note: change(count('publication')), neutral: true },
-    { label: 'Research projects', value: count('project').current, note: change(count('project')), neutral: true },
-    {
-      label: 'Academic staff',
-      value: staffing ? staffing.academic : 'Not reported',
-      note: staffing
-        ? `${staffing.departments_reporting} of ${departments.length} department(s) · ${staffing.students_per_academic ?? '–'} postgraduate students each`
-        : 'No approved staffing return',
-      neutral: true,
-    },
-    {
-      label: 'Equipment working',
-      value: items ? `${data.equipment.functional} of ${items}` : 'Not reported',
-      note: items ? `${items - data.equipment.functional} item(s) not in working order` : 'No approved equipment record',
-      neutral: true,
-    },
-  ];
-}
+/** The four formats of the report, each from the same figures as this dashboard (ADR-021). */
+export const FORMATS = [
+  { key: 'docx', label: 'Word (.docx)', detail: 'Editable report, parts A to J', icon: <FileWordOutlined /> },
+  { key: 'pdf', label: 'PDF', detail: 'Read-only report, parts A to J', icon: <FilePdfOutlined /> },
+  { key: 'xlsx', label: 'Excel (.xlsx)', detail: 'A sheet for each part', icon: <FileExcelOutlined /> },
+  { key: 'pptx', label: 'PowerPoint (.pptx)', detail: 'Research Board presentation', icon: <FilePptOutlined /> },
+];
 
-function Attention({ attention, waiting }) {
-  const lines = [
-    ...(waiting ? [`${waiting} submitted record(s) waiting for approval (not counted here)`] : []),
-    ...attention.overdue_projects.map((p) => `Past its end date but still "ongoing": ${p.title} (${p.department}, ended ${p.end_date})`),
-    ...attention.equipment_down.map((e) => `${conditionName[e.status]}: ${e.quantity} × ${e.name} (${e.department})`),
-    ...attention.nothing_approved.map((name) => `Nothing approved yet: ${name}`),
-    ...attention.no_staffing.map((name) => `No staffing return: ${name}`),
-  ];
+/** The headline figures, worded by the API so the reports say the same. */
+const headline = (data) => data.headline.map((item) => ({ ...item, neutral: true }));
+
+function Attention({ lines }) {
   return (
     <Card aria-labelledby="attention-title">
       <CardHeader id="attention-title" title="Needs attention" subtitle="From the records of this quarter" />
@@ -67,22 +41,12 @@ function Attention({ attention, waiting }) {
 }
 
 /** Money is listed for each currency: amounts in different currencies are never added together. */
-function Funding({ funding }) {
-  const list = (amounts) => (amounts.length ? amounts.map(formatMoney).join('; ') : 'None recorded');
-  const rows = [
-    ['Grant applications waiting for an answer', funding.grants.submitted],
-    ['Grants awarded', funding.grants.awarded],
-    ['Grants not awarded', funding.grants.not_awarded],
-    ['Amount awarded', list(funding.awarded)],
-    ['Total value of research projects', list(funding.project_value)],
-    ["School's share of that value", list(funding.school_share)],
-    ['Patents', funding.patents],
-  ];
+function Funding({ facts }) {
   return (
     <Card aria-labelledby="funding-title">
       <CardHeader id="funding-title" title="Grants, patents and funding" subtitle="Approved records; amounts in the currency entered, not converted" />
       <dl className="reporting-facts">
-        {rows.map(([label, value]) => (
+        {facts.map(({ label, value }) => (
           <div key={label}>
             <dt>{label}</dt>
             <dd>{value}</dd>
@@ -93,22 +57,89 @@ function Funding({ funding }) {
   );
 }
 
-function Departments({ departments }) {
-  const kinds = KINDS.filter((kind) => departments[0].counts[kind.value] !== undefined);
+/** A small table of the numbers a chart draws, so they never rest on colour or shape alone. */
+function Numbers({ caption, header, rows }) {
+  return (
+    <table className="reporting-numbers">
+      <caption className="sr-only">{caption}</caption>
+      <thead>
+        <tr>
+          {header.map((text, index) => (
+            <th key={text} scope="col" className={index ? 'num' : undefined}>
+              {text}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([name, ...values]) => (
+          <tr key={name}>
+            <th scope="row">{name}</th>
+            {values.map((value, index) => (
+              <td key={index} className="num">
+                {value}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function ActivityCard({ data }) {
+  const header = ['Kind', ...(data.previous ? [quarterName(data.previous)] : []), quarterName(data.period)];
+  const rows = data.activity.map((row) => [row.label, ...(data.previous ? [row.previous] : []), row.current]);
+  return (
+    <Card aria-labelledby="activity-title">
+      <CardHeader id="activity-title" title="Research activity" subtitle="Approved records, compared with the quarter before" />
+      <EChart option={activityOption(data)} height={320} ariaLabel="Approved activities by kind, this quarter and the one before, as a radar chart" />
+      <Numbers caption="Approved activities by kind" header={header} rows={rows} />
+    </Card>
+  );
+}
+
+function PublicationsCard({ types }) {
+  const total = types.reduce((sum, row) => sum + row.count, 0);
+  return (
+    <Card aria-labelledby="publications-title">
+      <CardHeader id="publications-title" title="Publications by type" subtitle="Approved publications of this quarter" />
+      {total ? (
+        <>
+          <EChart option={publicationsOption(types)} height={260} ariaLabel="Publications by type, as a donut chart" />
+          <Numbers caption="Publications by type" header={['Type', 'Publications']} rows={types.map((row) => [row.label, row.count])} />
+        </>
+      ) : (
+        <Empty description="No approved publications for this choice." />
+      )}
+    </Card>
+  );
+}
+
+function ProjectsCard({ projects }) {
+  const any = projects.funding.some((row) => row.counts.some(Boolean));
+  const rows = projects.stages.map((stage, index) => [stage.label, ...projects.funding.map((row) => row.counts[index])]);
+  return (
+    <Card aria-labelledby="projects-title">
+      <CardHeader id="projects-title" title="Research projects by stage" subtitle="Each stage split by how the project is funded" />
+      {any ? (
+        <>
+          <EChart option={projectsOption(projects)} height={280} ariaLabel="Research projects by stage and funding, as stacked columns" />
+          <Numbers caption="Research projects by stage and funding" header={['Stage', ...projects.funding.map((row) => row.label)]} rows={rows} />
+        </>
+      ) : (
+        <Empty description="No approved research projects for this choice." />
+      )}
+    </Card>
+  );
+}
+
+function Departments({ departments, activity }) {
   const columns = [
     { title: 'Department', dataIndex: 'name', key: 'name', fixed: 'left', width: 220 },
-    ...kinds.map((kind) => ({ title: kind.label, key: kind.value, align: 'right', render: (_, d) => d.counts[kind.value] })),
+    ...activity.map((row) => ({ title: row.label, key: row.kind, align: 'right', render: (_, d) => d.counts[row.kind] })),
     { title: 'Academic staff', key: 'staff', align: 'right', render: (_, d) => d.staffing?.academic ?? 'Not reported' },
-    { title: 'Students per academic', key: 'ratio', align: 'right', render: (_, d) => d.staffing?.students_per_academic ?? '–' },
-    {
-      title: 'Equipment not working',
-      key: 'down',
-      align: 'right',
-      render: (_, d) => {
-        const items = sum(Object.values(d.equipment));
-        return items ? items - d.equipment.functional : 'Not reported';
-      },
-    },
+    { title: 'Students per academic', key: 'ratio', align: 'right', render: (_, d) => d.staffing?.students_per_academic || '–' },
   ];
   return (
     <Card aria-labelledby="departments-title">
@@ -118,7 +149,7 @@ function Departments({ departments }) {
   );
 }
 
-/** Takes the report of the chosen quarter and departments as a file. */
+/** The report of the chosen quarter and departments, in the format chosen from the menu. */
 function Exports({ query, period }) {
   const { message } = App.useApp();
   const [busy, setBusy] = useState(null);
@@ -139,15 +170,22 @@ function Exports({ query, period }) {
     }
   };
 
+  const items = FORMATS.map((format) => ({
+    key: format.key,
+    icon: format.icon,
+    label: (
+      <span className="reporting-format">
+        <span>{format.label}</span>
+        <span className="reporting-help">{format.detail}</span>
+      </span>
+    ),
+  }));
   return (
-    <>
-      <Button icon={<FileWordOutlined />} loading={busy === 'docx'} onClick={() => take('docx')}>
-        Word report
+    <Dropdown trigger={['click']} disabled={Boolean(busy)} menu={{ items, onClick: ({ key }) => take(key) }}>
+      <Button type="primary" icon={<DownloadOutlined />} loading={Boolean(busy)}>
+        Download report
       </Button>
-      <Button icon={<FilePptOutlined />} loading={busy === 'pptx'} onClick={() => take('pptx')}>
-        Research Board slides
-      </Button>
-    </>
+    </Dropdown>
   );
 }
 
@@ -201,30 +239,21 @@ export default function QuarterDashboard({ departments, start }) {
         <>
           <KpiGrid items={headline(data)} />
           <div className="reporting-charts">
-            <Card aria-labelledby="activity-title">
-              <CardHeader id="activity-title" title="Research activity" subtitle="Approved records, compared with the quarter before" />
-              <EChart option={activityOption(data)} height={320} ariaLabel="Approved activities by kind, this quarter and the one before" />
-            </Card>
+            <ActivityCard data={data} />
             <Card aria-labelledby="staff-title">
               <CardHeader id="staff-title" title="Academic staff by rank" subtitle="From approved staffing returns" />
               {data.staffing ? (
-                <EChart option={staffingOption(data.staffing)} height={320} ariaLabel="Academic staff by rank, women and men" />
+                <EChart option={staffingOption(data.staffing)} height={320} ariaLabel="Academic staff by rank, female and male" />
               ) : (
                 <Empty description="No approved staffing return for this choice." />
               )}
             </Card>
-            <Card aria-labelledby="equipment-title">
-              <CardHeader id="equipment-title" title="Equipment and facilities" subtitle="Number of items by condition" />
-              {sum(Object.values(data.equipment)) ? (
-                <EChart option={equipmentOption(data.equipment)} height={220} ariaLabel="Equipment and facilities by condition" />
-              ) : (
-                <Empty description="No approved equipment records for this choice." />
-              )}
-            </Card>
-            <Funding funding={data.funding} />
+            <PublicationsCard types={data.publications_by_type} />
+            <ProjectsCard projects={data.projects_by_stage} />
           </div>
-          <Attention attention={data.attention} waiting={data.waiting} />
-          <Departments departments={data.departments} />
+          <Funding facts={data.funding_facts} />
+          <Attention lines={data.follow_up} />
+          <Departments departments={data.departments} activity={data.activity} />
         </>
       )}
     </>

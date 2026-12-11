@@ -1,6 +1,6 @@
 # ADR-020: Departmental staffing and equipment, a quarterly dashboard and report export
 
-- **Status:** Proposed
+- **Status:** Proposed; equipment (points 3 and 4, Part D) and the export formats (point 8) superseded by [ADR-021](ADR-021-quarterly-report-formats-and-no-equipment.md)
 - **Date:** December 1, 2026
 - **Decided by:** Joshua Mvula (to build without grants and patents while Lighton Phiri is unavailable); for review by the team
 

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Alert, App, Button, Dropdown, Input, Modal, Popconfirm, Select, Tabs, Tag } from 'antd';
+import { Alert, App, Button, Input, Modal, Popconfirm, Select, Tabs, Tag } from 'antd';
 import { BarChartOutlined, BulbOutlined, CopyOutlined, LockOutlined, PlusOutlined, TeamOutlined, UnlockOutlined } from '@ant-design/icons';
 import { bff } from '@/components/features/explore/client';
 import EntryForm from './EntryForm';
@@ -92,7 +92,7 @@ export default function ReportingWorkspace({ me, oversees, start }) {
 
   const post = (path, body, method = 'POST') => bff(`reporting/${path}`, { method, body });
 
-  /** Starts this quarter's equipment or staffing from last quarter's approved records. */
+  /** Starts this quarter's staffing return from last quarter's approved one (heads only). */
   const copyPrevious = async ({ key: kind }) => {
     setBusy('copy');
     try {
@@ -194,21 +194,11 @@ export default function ReportingWorkspace({ me, oversees, start }) {
           <Button icon={<BulbOutlined />} disabled={locked} onClick={() => setSuggesting(true)}>
             Suggested publications
           </Button>
-          <Dropdown
-            disabled={locked}
-            trigger={['click']}
-            menu={{
-              onClick: copyPrevious,
-              items: [
-                { key: 'equipment', label: 'Equipment and facilities' },
-                ...(heads.has(departmentId) ? [{ key: 'staffing', label: 'Staffing levels' }] : []),
-              ],
-            }}
-          >
-            <Button icon={<CopyOutlined />} loading={busy === 'copy'}>
-              Copy from last quarter
+          {heads.has(departmentId) && (
+            <Button icon={<CopyOutlined />} disabled={locked} loading={busy === 'copy'} onClick={() => copyPrevious({ key: 'staffing' })}>
+              Copy staffing from last quarter
             </Button>
-          </Dropdown>
+          )}
         </div>
       ) : (
         <p className="reporting-help reporting-gap">

@@ -19,7 +19,7 @@ from ihub.auth.api import require
 from ihub.auth.errors import AuthError
 from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
-from ihub.reporting import export_docx, export_pptx
+from ihub.reporting import export_docx, export_pdf, export_pptx, export_xlsx
 from ihub.reporting.limits import RateLimiter
 from ihub.reporting.models import (
     Assignment,
@@ -142,7 +142,12 @@ def build_reporting_router() -> APIRouter:
     def within_export_limit(principal: Reader) -> None:
         exports.check(principal.user_id)
 
-    media_types = {"docx": export_docx.MEDIA_TYPE, "pptx": export_pptx.MEDIA_TYPE}
+    media_types = {
+        "docx": export_docx.MEDIA_TYPE,
+        "pdf": export_pdf.MEDIA_TYPE,
+        "xlsx": export_xlsx.MEDIA_TYPE,
+        "pptx": export_pptx.MEDIA_TYPE,
+    }
 
     @router.get("/export", dependencies=[Depends(within_export_limit)])
     def export(
@@ -150,7 +155,7 @@ def build_reporting_router() -> APIRouter:
         service: Reporting,
         year: Year,
         quarter: Quarter,
-        format_: Annotated[Literal["docx", "pptx"], Query(alias="format")],
+        format_: Annotated[Literal["docx", "pdf", "xlsx", "pptx"], Query(alias="format")],
         department_id: Annotated[str | None, Query(max_length=200)] = None,
     ) -> Response:
         """The quarter's report as a file, from approved records the person may see."""
@@ -236,7 +241,7 @@ def build_reporting_router() -> APIRouter:
 
     @router.post("/copy-previous", dependencies=limited)
     def copy_previous(body: CopyIn, principal: Reader, service: Reporting) -> dict[str, int]:
-        """Copy last quarter's approved staffing or equipment into drafts."""
+        """Copy last quarter's approved staffing return into a draft."""
         copies = service.copy_previous(
             principal,
             period=Period(body.year, body.quarter),

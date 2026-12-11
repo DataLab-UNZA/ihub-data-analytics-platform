@@ -30,13 +30,6 @@ export const STAFF_RANKS = [
   ['lecturers_without_phd', 'Lecturers without a PhD'],
 ];
 
-export const EQUIPMENT_STATUSES = [
-  ['functional', 'Functional'],
-  ['needs_repair', 'Needs repair'],
-  ['not_functional', 'Not functional'],
-  ['under_rehabilitation', 'Being rehabilitated'],
-];
-
 export const KINDS = [
   {
     value: 'publication',
@@ -174,42 +167,14 @@ export const KINDS = [
     fields: [{ ...description, label: 'What is planned', required: true }],
   },
   {
-    value: 'equipment',
-    label: 'Equipment or facility',
-    carriedForward: true,
-    fields: [
-      { name: 'name', label: 'Name', type: 'text', required: true, max: 300 },
-      {
-        name: 'category',
-        label: 'Kind',
-        type: 'select',
-        required: true,
-        options: choices([
-          ['equipment', 'Equipment or machine'],
-          ['infrastructure', 'Laboratory, room or building'],
-          ['library', 'Library or electronic resource'],
-        ]),
-      },
-      count('quantity', 'Number'),
-      {
-        name: 'status',
-        label: 'Condition',
-        type: 'select',
-        required: true,
-        options: choices(EQUIPMENT_STATUSES),
-      },
-      { name: 'notes', label: 'Note', type: 'text', max: 300 },
-    ],
-  },
-  {
     value: 'staffing',
     label: 'Staffing levels',
     headOnly: true,
     carriedForward: true,
     fields: [
       ...STAFF_RANKS.flatMap(([rank, label]) => [
-        count(`${rank}_female`, `${label}: women`),
-        count(`${rank}_male`, `${label}: men`),
+        count(`${rank}_female`, `${label}: female`),
+        count(`${rank}_male`, `${label}: male`),
       ]),
       count('technical_support', 'Technical and support staff'),
       count('postdocs', 'Postdoctoral fellows'),
