@@ -58,3 +58,20 @@ jobs:
 
       - name: Build (next build)
         run: npm run build
+
+  deploy-scripts:
+    name: deploy-scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the VM scripts (shellcheck)
+        run: shellcheck --external-sources deploy/vm/*.sh tests/vm/*.sh
+
+      # Runs deploy, rollback, data refresh and backup for real in a throwaway Ubuntu 22.04
+      # container (the VM's release), with stand-ins for the build tools and GitHub.
+      - name: Test the deploy, data refresh and backup flows
+        timeout-minutes: 15
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -e IHUB_TEST_CONTAINER=1 ubuntu:22.04 \
+            bash /src/tests/vm/deploy_flow.sh

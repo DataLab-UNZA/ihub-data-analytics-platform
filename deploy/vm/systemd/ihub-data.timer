@@ -1,0 +1,12 @@
+# Weekly data refresh: Mondays 05:00 UTC (07:00 in Lusaka), three hours after the pipeline
+# (Mondays 02:00 UTC) publishes the week's release. Runs late after a shutdown.
+[Unit]
+Description=Weekly iHub research data refresh
+
+[Timer]
+OnCalendar=Mon *-*-* 05:00:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

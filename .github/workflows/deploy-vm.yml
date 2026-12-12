@@ -1,0 +1,81 @@
+# Deploy to the VM (ADR-023): signs in over SSH with a deploy key and runs a deploy of the
+# commit on the server (deploy/vm/deploy.sh builds it beside the live release, switches over
+# and switches back if it is not healthy). Nothing is built or stored in GitHub. Every run
+# skips itself until VM_HOST is set.
+#
+# Settings (repository → Settings → Secrets and variables → Actions):
+#   variables: VM_HOST (server IP or domain), VM_SSH_PORT (e.g. 4422), VM_PUBLIC_URL (optional)
+#   secrets:   VM_SSH_KEY (the deploy key's private half; its public half was given to
+#              install.sh --deploy-key, which lets it run a deploy and nothing else)
+#              VM_SSH_KNOWN_HOSTS (output of: ssh-keyscan -p <port> <host>)
+name: Deploy to VM
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "tests/**"
+      - "scripts/make_context_pack.py"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/pull_request_template.md"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/context-pack.yml"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit to deploy (leave empty for the latest main; use an older commit to roll back)"
+        required: false
+        type: string
+
+concurrency:
+  group: deploy-vm
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy
+    if: vars.VM_HOST != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: production-vm
+      url: ${{ vars.VM_PUBLIC_URL || format('http://{0}', vars.VM_HOST) }}
+    env:
+      REF: ${{ inputs.ref || github.sha }}
+    timeout-minutes: 45
+    steps:
+      - name: Check the commit name
+        run: |
+          # It is passed to a shell on the VM: allow only commit, tag and branch characters.
+          if ! printf '%s' "$REF" | grep -Eq '^[A-Za-z0-9._/-]{1,100}$'; then
+            echo "Not a valid commit, tag or branch name: $REF" >&2
+            exit 1
+          fi
+
+      - name: Set up the SSH key
+        env:
+          SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_vm
+          chmod 600 ~/.ssh/id_vm
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Deploy on the VM
+        env:
+          HOST: ${{ vars.VM_HOST }}
+          PORT: ${{ vars.VM_SSH_PORT || '22' }}
+        run: |
+          # The key's forced command runs the deploy; the only thing sent is the commit.
+          ssh -i ~/.ssh/id_vm -p "$PORT" -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            -o ServerAliveInterval=30 "ihub@$HOST" "$REF"
+          echo "Deployed \`$REF\` to the VM." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/id_vm
