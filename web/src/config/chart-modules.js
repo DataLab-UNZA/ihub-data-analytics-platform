@@ -33,7 +33,7 @@ export const CHART_MODULES = [
     title: 'Student information',
     theme: 'Enrolment',
     source: 'Student records system',
-    blurb: 'Enrolment by year and school. Sample data until the student records system is connected.',
+    blurb: 'Enrolment by year and school. Sample charts: authorised users see real enrolment from the student records extract on the Students page.',
     status: 'sample',
   },
   {

@@ -4,6 +4,7 @@ import { formatNumber, formatShare } from '@/lib/format';
 import { formatRefreshed } from '@/lib/shell-data';
 import { loadOverview } from '@/services/overview';
 import { loadSources } from '@/services/research';
+import { loadStudentHeadline } from '@/services/students';
 
 /** Years with fewer publications than this give an open-access share too noisy to plot. */
 const MIN_YEAR_PUBLICATIONS = 50;
@@ -103,8 +104,45 @@ function sampleFigures() {
   };
 }
 
+/** The student card: real figures from the student records extract when it is loaded (ADR-022). */
+function studentCard(sample, students) {
+  if (students) {
+    return {
+      key: 'students',
+      title: 'Student information',
+      source: `${moduleOf('students').source} · anonymised extract`,
+      status: 'live',
+      href: '/students',
+      cta: 'Open the student dashboard',
+      value: students.students === null ? 'Fewer than 5' : formatNumber(students.students),
+      valueLabel: `students, ${students.academic_year}`,
+      stats: [
+        { label: 'Women', value: students.female_share === null ? '–' : formatShare(students.female_share) },
+        {
+          label: 'International',
+          value: students.international_share === null ? '–' : formatShare(students.international_share),
+        },
+      ],
+    };
+  }
+  return {
+    key: 'students',
+    title: 'Student information',
+    source: `${moduleOf('students').source}, IRIMS and ${moduleOf('lms').source}`,
+    status: 'sample',
+    href: '/explore#module-students',
+    cta: 'Explore student charts',
+    value: formatNumber(sample.students),
+    valueLabel: 'students enrolled',
+    stats: [
+      { label: 'Change on last year', value: signedShare(change(sample.students, sample.studentsBefore)) },
+      { label: 'Active on Moodle this week', value: formatNumber(sample.activeNow) },
+    ],
+  };
+}
+
 /** The three cards at the top of the dashboard, one per area, each leading to its charts. */
-function moduleCards(research, sample) {
+function moduleCards(research, sample, students) {
   return [
     {
       key: 'research',
@@ -120,20 +158,7 @@ function moduleCards(research, sample) {
         { label: 'Citations', value: formatNumber(research.citations) },
       ],
     },
-    {
-      key: 'students',
-      title: 'Student information',
-      source: `${moduleOf('students').source}, IRIMS and ${moduleOf('lms').source}`,
-      status: 'sample',
-      href: '/explore#module-students',
-      cta: 'Explore student charts',
-      value: formatNumber(sample.students),
-      valueLabel: 'students enrolled',
-      stats: [
-        { label: 'Change on last year', value: signedShare(change(sample.students, sample.studentsBefore)) },
-        { label: 'Active on Moodle this week', value: formatNumber(sample.activeNow) },
-      ],
-    },
+    studentCard(sample, students),
     {
       key: 'hr',
       title: 'Human resources',
@@ -180,11 +205,16 @@ function crossModuleRatios(research, sample) {
 
 /**
  * Everything the institutional dashboard shows. Research and IRIMS are live (the overview API,
- * the source list and an explore query; research follows the global filters); student records,
- * Moodle and HR are sample data from src/data/sample-charts.json until they are connected.
+ * the source list and an explore query; research follows the global filters). The student card
+ * is live when a student records extract is loaded and the user may see it (ADR-022); otherwise
+ * it, Moodle and HR are sample data from src/data/sample-charts.json until they are connected.
  */
 export async function loadDashboard(filters) {
-  const [research, sources] = await Promise.all([loadOverview(filters), optional(loadSources())]);
+  const [research, sources, students] = await Promise.all([
+    loadOverview(filters),
+    optional(loadSources()),
+    loadStudentHeadline(),
+  ]);
   const sample = sampleFigures();
 
   const connected = (sources?.rows ?? []).map((row) => ({
@@ -192,15 +222,15 @@ export async function loadDashboard(filters) {
     detail: `${row.publications} publications`,
     status: 'live',
   }));
-  const pending = ['students', 'lms', 'hr'].map((key) => ({
-    name: moduleOf(key).source,
-    detail: `${moduleOf(key).title} · sample data until connected`,
-    status: 'sample',
-  }));
+  const pending = ['students', 'lms', 'hr'].map((key) =>
+    key === 'students' && students
+      ? { name: moduleOf(key).source, detail: `Anonymised extract · ${students.academic_year}`, status: 'live' }
+      : { name: moduleOf(key).source, detail: `${moduleOf(key).title} · sample data until connected`, status: 'sample' },
+  );
 
   return {
     research,
-    modules: moduleCards(research, sample),
+    modules: moduleCards(research, sample, students),
     oa: oaResult(research.oaPerYear),
     people: [
       irimsStudentWorks(),
