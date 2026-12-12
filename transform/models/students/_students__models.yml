@@ -1,0 +1,50 @@
+version: 2
+
+models:
+  - name: stg_unza_sis__enrolments
+    description: >
+      One row per row of the anonymised SIS extracts, cleaned and typed (ADR-022). Personal
+      data: built only into the private student database.
+    columns:
+      - name: record_id
+        data_tests: [unique, not_null]
+      - name: anon_id
+        description: The SIS's anonymised student identifier.
+        data_tests: [not_null]
+      - name: gender
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["M", "F"]
+      - name: study_level
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["Undergraduate", "Masters", "Doctorate", "Postgraduate diploma",
+                         "Diploma or certificate", "Other"]
+
+  - name: int_student__enrolments_deduplicated
+    description: One row per student and academic period; the most advanced status wins.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [anon_id, period_code]
+
+  - name: fact_student_enrolment
+    description: >
+      The student mart: one row per student and academic period. The API returns only
+      totals from it, with counts below 5 hidden.
+    columns:
+      - name: enrolment_key
+        data_tests: [unique, not_null]
+      - name: school_name
+        data_tests: [not_null]
+      - name: registration_status
+        data_tests: [not_null]
+      - name: sponsor_group
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["Self-sponsored", "Government of Zambia", "UNZA waiver or benefit",
+                         "Foreign government", "Other sponsor", "Not recorded"]

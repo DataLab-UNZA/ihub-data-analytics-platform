@@ -29,6 +29,7 @@ export const NAV_ITEMS = [
       { id: 'organisation', label: 'Schools and units', href: '/organisation' },
       { id: 'compare', label: 'Compare units', href: '/compare-units' },
       { id: 'members', label: 'Members', href: '/members' },
+      { id: 'students', label: 'Students', href: '/students', permission: 'students:read' },
     ],
   },
   {

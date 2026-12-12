@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from ihub.api.explore_routes import build_explore_router
 from ihub.api.members import build_members_router
 from ihub.api.routes import build_router
+from ihub.api.students import build_students_router
 from ihub.api.units import UnitScope
 from ihub.auth.api import AuthServiceProvider, build_admin_router, build_auth_router, require
 from ihub.auth.errors import AuthError
@@ -99,6 +100,7 @@ def create_app(
     workspace_service: WorkspaceProvider | None = None,
     staff_roster: RosterProvider | None = None,
     reporting_service: ReportingProvider | None = None,
+    students_db: Callable[[], Path] | None = None,
 ) -> FastAPI:
     """Build the app.
 
@@ -108,7 +110,8 @@ def create_app(
     by default, which is on unless set to false);
     ``staff_roster`` returns the roster used for Members and the school credit: by default
     the local CSV at ``IHUB_STAFF_ROSTER_PATH`` when it exists, else the public staff list in
-    the database (``marts.dim_staff``, ADR-017), else None.
+    the database (``marts.dim_staff``, ADR-017), else None;
+    ``students_db`` returns the private student database (ADR-022; settings by default).
     """
     if require_sign_in is None:
         require_sign_in = get_settings().ihub_require_sign_in
@@ -185,6 +188,12 @@ def create_app(
             read=[Depends(require(Permission.RESEARCH_READ))] if guarded else [],
             export=[Depends(require(Permission.RESEARCH_EXPORT))] if guarded else [],
             unit_tables=UnitScope(database, roster_path).chart_tables,
+        )
+    )
+    app.include_router(
+        build_students_router(
+            students_db or (lambda: get_settings().ihub_students_duckdb_path),
+            read=[Depends(require(Permission.STUDENTS_READ))] if guarded else [],
         )
     )
     app.include_router(build_workspace_router())

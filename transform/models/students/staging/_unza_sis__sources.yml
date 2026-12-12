@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: raw_unza_sis
+    description: >
+      Anonymised Student Information System extracts (Excel), exactly as the unza_sis
+      connector read them. Personal data: only in the private student database (ADR-022).
+    schema: raw_unza_sis
+    tables:
+      - name: records
+        description: One row per data row of an extract.
+        columns:
+          - name: record_id
+            description: '"sis:<hash of the file name>:<row number>".'
+          - name: payload
+            description: >
+              JSON with the extract's headings as keys (`AnonId`, `BirthYear`, `Gender`,
+              `Academic Year`, `Year Of Study`, `School`, `Program`, `MajorDescription`,
+              `MinorDescription`, `Status`, `Sponsor`, `Nationality`, `Comment`, `Category`,
+              `Mode`), plus `_file` and `_row`.

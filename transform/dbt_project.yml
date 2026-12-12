@@ -38,3 +38,15 @@ models:
     marts:
       +schema: marts
       +materialized: table
+    # Anonymised student records (ADR-022): built only into the private student database,
+    # by `python -m ihub.students` (target "students", variable students: true).
+    students:
+      +enabled: "{{ var('students', false) }}"
+      +tags: ["students"]
+      +materialized: table
+      staging:
+        +schema: staging
+      intermediate:
+        +schema: intermediate
+      marts:
+        +schema: marts

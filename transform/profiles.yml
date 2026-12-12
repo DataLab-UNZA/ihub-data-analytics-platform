@@ -13,3 +13,11 @@ ihub:
         {%- set p = env_var('IHUB_DUCKDB_PATH', '') or 'data/ihub.duckdb' -%}
         {{ p if (p.startswith('/') or p[1:2] == ':') else '../' ~ p }}
       threads: 4
+    # The private student database (ADR-022), built only by `python -m ihub.students`.
+    # Never the public research database: the Pipeline workflow does not use this target.
+    students:
+      type: duckdb
+      path: >-
+        {%- set p = env_var('IHUB_STUDENTS_DUCKDB_PATH', '') or 'data/private/students.duckdb' -%}
+        {{ p if (p.startswith('/') or p[1:2] == ':') else '../' ~ p }}
+      threads: 4

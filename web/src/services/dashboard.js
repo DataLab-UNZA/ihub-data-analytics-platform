@@ -1,5 +1,5 @@
 import { CHART_MODULES, sampleChart } from '@/config/chart-modules';
-import { optional } from '@/lib/api';
+import { apiGet, optional } from '@/lib/api';
 import { formatNumber, formatShare } from '@/lib/format';
 import { formatRefreshed } from '@/lib/shell-data';
 import { loadOverview } from '@/services/overview';
@@ -103,8 +103,46 @@ function sampleFigures() {
   };
 }
 
+/**
+ * The student card from the anonymised student records (ADR-022) when this server has them and
+ * the user may see them; otherwise the sample card, clearly labelled.
+ */
+function studentCard(students, sample) {
+  if (students?.available && students.headline.students !== null) {
+    const head = students.headline;
+    return {
+      key: 'students',
+      title: 'Student information',
+      source: `Student records (anonymised), ${students.period}`,
+      status: 'live',
+      href: '/students',
+      cta: 'Open the student dashboard',
+      value: formatNumber(head.students),
+      valueLabel: 'students in the records',
+      stats: [
+        { label: 'Fully registered', value: head.registered_share === null ? '–' : formatShare(head.registered_share) },
+        { label: 'Postgraduate', value: head.postgraduate_share === null ? '–' : formatShare(head.postgraduate_share) },
+      ],
+    };
+  }
+  return {
+    key: 'students',
+    title: 'Student information',
+    source: `${moduleOf('students').source}, IRIMS and ${moduleOf('lms').source}`,
+    status: 'sample',
+    href: '/explore#module-students',
+    cta: 'Explore student charts',
+    value: formatNumber(sample.students),
+    valueLabel: 'students enrolled',
+    stats: [
+      { label: 'Change on last year', value: signedShare(change(sample.students, sample.studentsBefore)) },
+      { label: 'Active on Moodle this week', value: formatNumber(sample.activeNow) },
+    ],
+  };
+}
+
 /** The three cards at the top of the dashboard, one per area, each leading to its charts. */
-function moduleCards(research, sample) {
+function moduleCards(research, sample, students) {
   return [
     {
       key: 'research',
@@ -120,20 +158,7 @@ function moduleCards(research, sample) {
         { label: 'Citations', value: formatNumber(research.citations) },
       ],
     },
-    {
-      key: 'students',
-      title: 'Student information',
-      source: `${moduleOf('students').source}, IRIMS and ${moduleOf('lms').source}`,
-      status: 'sample',
-      href: '/explore#module-students',
-      cta: 'Explore student charts',
-      value: formatNumber(sample.students),
-      valueLabel: 'students enrolled',
-      stats: [
-        { label: 'Change on last year', value: signedShare(change(sample.students, sample.studentsBefore)) },
-        { label: 'Active on Moodle this week', value: formatNumber(sample.activeNow) },
-      ],
-    },
+    studentCard(students, sample),
     {
       key: 'hr',
       title: 'Human resources',
@@ -152,7 +177,8 @@ function moduleCards(research, sample) {
 }
 
 /** Ratios that only make sense across systems; each says which data it rests on. */
-function crossModuleRatios(research, sample) {
+function crossModuleRatios(research, sample, students) {
+  const live = students?.available && students.headline.postgraduate_share !== null;
   const latestFullYear = research.oaPerYear.filter((row) => row.publications >= MIN_YEAR_PUBLICATIONS).at(-1);
   return [
     {
@@ -167,8 +193,8 @@ function crossModuleRatios(research, sample) {
     },
     {
       label: 'Postgraduate share of enrolment',
-      value: formatShare(sample.postgraduates / sample.students),
-      basis: 'Student records · sample',
+      value: formatShare(live ? students.headline.postgraduate_share : sample.postgraduates / sample.students),
+      basis: live ? 'Student records (anonymised) · live' : 'Student records · sample',
     },
     {
       label: `Research outputs per academic member of staff, ${latestFullYear?.year ?? 'latest year'}`,
@@ -184,7 +210,12 @@ function crossModuleRatios(research, sample) {
  * Moodle and HR are sample data from src/data/sample-charts.json until they are connected.
  */
 export async function loadDashboard(filters) {
-  const [research, sources] = await Promise.all([loadOverview(filters), optional(loadSources())]);
+  const [research, sources, students] = await Promise.all([
+    loadOverview(filters),
+    optional(loadSources()),
+    // Only users with students:read get figures; everyone else sees the sample card (ADR-022).
+    optional(apiGet('/api/students/summary')),
+  ]);
   const sample = sampleFigures();
 
   const connected = (sources?.rows ?? []).map((row) => ({
@@ -192,7 +223,15 @@ export async function loadDashboard(filters) {
     detail: `${row.publications} publications`,
     status: 'live',
   }));
-  const pending = ['students', 'lms', 'hr'].map((key) => ({
+  if (students?.available) {
+    connected.push({
+      name: 'Student records (anonymised)',
+      detail: `${students.period} · private, totals only`,
+      status: 'live',
+    });
+  }
+  const studentsLive = Boolean(students?.available);
+  const pending = (studentsLive ? ['lms', 'hr'] : ['students', 'lms', 'hr']).map((key) => ({
     name: moduleOf(key).source,
     detail: `${moduleOf(key).title} · sample data until connected`,
     status: 'sample',
@@ -200,7 +239,7 @@ export async function loadDashboard(filters) {
 
   return {
     research,
-    modules: moduleCards(research, sample),
+    modules: moduleCards(research, sample, students),
     oa: oaResult(research.oaPerYear),
     people: [
       irimsStudentWorks(),
@@ -217,7 +256,7 @@ export async function loadDashboard(filters) {
         };
       }),
     ],
-    ratios: crossModuleRatios(research, sample),
+    ratios: crossModuleRatios(research, sample, students),
     sources: { lastRun: formatRefreshed(sources?.lastRun ?? null), rows: [...connected, ...pending] },
   };
 }

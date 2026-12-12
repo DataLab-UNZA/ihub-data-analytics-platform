@@ -20,6 +20,7 @@ class Permission(StrEnum):
     QUALITY_REVIEW = "quality:review"
     SOURCES_MANAGE = "sources:manage"
     MEMBERS_READ = "members:read"  # named staff and their publications (ADR-014)
+    STUDENTS_READ = "students:read"  # totals from anonymised student records (ADR-022)
     REPORTING_OVERVIEW = "reporting:overview"  # every submitted quarterly record (ADR-019)
     REPORTING_MANAGE = "reporting:manage"  # who reports where, locking, the audit log
     USERS_MANAGE = "users:manage"
@@ -41,7 +42,7 @@ DEFAULT_ROLE = Role.MEMBER
 
 _READ = frozenset({Permission.RESEARCH_READ})
 _ANALYSE = _READ | {Permission.RESEARCH_EXPORT, Permission.REPORTS_MANAGE}
-_LEADERSHIP = _ANALYSE | {Permission.MEMBERS_READ}
+_LEADERSHIP = _ANALYSE | {Permission.MEMBERS_READ, Permission.STUDENTS_READ}
 
 ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = MappingProxyType(
     {

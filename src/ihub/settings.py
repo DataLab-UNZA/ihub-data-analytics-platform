@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     ihub_duckdb_path: Path = Path("data/ihub.duckdb")
     # Private HR roster used to credit schools (ADR-012). Git-ignored; absent in production.
     ihub_staff_roster_path: Path = Path("data/private/staff_roster.csv")
+    # Anonymised student records (ADR-022): private Excel extracts and the private database
+    # built from them. Git-ignored; never part of the public data release.
+    ihub_sis_export_dir: Path = Path("data/private/sis")
+    ihub_students_duckdb_path: Path = Path("data/private/students.duckdb")
     # Published CSV of the public staff list (names, title, occupation, school; ADR-017)
     unza_staff_list_url: str | None = None
 

@@ -121,3 +121,26 @@ seeds:
       - name: source_kind
         data_tests: [not_null]
       - name: description
+
+  - name: sis_school_codes
+    description: >
+      The school codes used in Student Information System extracts (ADR-022), mapped to
+      UNZA's schools in unza_org_units. Codes are compared in upper case after trimming.
+      A code that is not listed shows as an unmapped school on the student dashboard.
+    config:
+      column_types:
+        school_code: varchar
+        org_unit_id: varchar
+        notes: varchar
+    columns:
+      - name: school_code
+        description: The code as the SIS writes it, e.g. NAT.SCIENCE or H.S.S.
+        data_tests: [unique, not_null]
+      - name: org_unit_id
+        description: The school in unza_org_units.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('unza_org_units')
+                field: org_unit_id

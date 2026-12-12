@@ -3160,3 +3160,13 @@ a.bar-list__label {
 
 /* A format in the "Download report" menu: its name, and what the file is for. */
 .reporting-format { display: grid; line-height: 1.3; }
+
+/* Student dashboard (ADR-022): plain-language findings */
+.insight-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.5;
+}

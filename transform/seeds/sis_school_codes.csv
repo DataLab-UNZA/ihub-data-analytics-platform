@@ -1,0 +1,13 @@
+school_code,org_unit_id,notes
+AGRICULTURE,unza/agricultural-sciences,
+EDUCATION,unza/education,
+ENGINEERING,unza/engineering,
+H.S.S.,unza/humanities-and-social-sciences,Humanities and Social Sciences
+HS,unza/health-sciences,Health Sciences
+LAW,unza/law,
+MEDICINE,unza/medicine,
+MINES,unza/mines,
+NAT.SCIENCE,unza/natural-and-applied-sciences,
+NRS,unza/nursing-sciences,Nursing Sciences
+PH,unza/public-health,Public Health
+VET.MED.,unza/veterinary-medicine,
