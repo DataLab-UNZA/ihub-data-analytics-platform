@@ -28,8 +28,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 #: Folders whose subfolders are listed in the folder tree without their files: the recorded
 #: responses would only fill the pack, the dbt models have a section of their own, and the
-#: Next.js app (web/) is documented in web/README.md.
-COLLAPSED_FOLDERS = ("tests/fixtures/", "transform/models/", "web/")
+#: Next.js app (web/) is documented in web/README.md. The ADRs in docs/decisions/ are named
+#: where CLAUDE.md cites them; the server files are described in docs/DEPLOYMENT_VM.md.
+COLLAPSED_FOLDERS = ("tests/fixtures/", "transform/models/", "web/", "docs/", "deploy/")
 MAX_CHARS = 44_000  # about 10,350 tokens: leaves most of a free chat for the work itself
 REPO_URL = "https://github.com/DataLab-UNZA/ihub-data-analytics-platform"
 #: Packages used through a few names only. For each module: None shows it in full, a

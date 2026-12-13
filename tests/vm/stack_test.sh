@@ -18,7 +18,9 @@ export IHUB_PROJECT=ihub-stack-test
 export IHUB_STACK_DIR=$work/stack IHUB_CONF_DIR=$work/conf IHUB_DATA_DIR=$work/data
 export IHUB_BACKUP_DIR=$work/backups IHUB_HTTP_PORT=${IHUB_TEST_HTTP_PORT:-18080}
 IHUB_USER=$(id -un)
-export IHUB_PG_PORT=${IHUB_TEST_PG_PORT:-15432} IHUB_USER TMPDIR=$work/tmp
+export IHUB_PG_PORT=${IHUB_TEST_PG_PORT:-15432} IHUB_USER
+# Where ihub-deploy unpacks the source: only the deploy writes here, so it must end empty.
+readonly SRC_TMP=$work/src
 readonly BASE=http://127.0.0.1:$IHUB_HTTP_PORT
 
 pass() { printf 'ok   %s\n' "$*"; }
@@ -42,10 +44,10 @@ bundle() {
   (cd "$repo" && git ls-files -z --cached --others --exclude-standard |
     tar --null --ignore-failed-read -T - --transform 's,^,src/,' -czf - 2>/dev/null)
 }
-deploy() { bundle | "$repo/deploy/vm/ihub-deploy" "$1"; }
+deploy() { bundle | TMPDIR=$SRC_TMP "$repo/deploy/vm/ihub-deploy" "$1"; }
 running_tag() { compose ps --format '{{.Image}}' api | sed 's/^ihub-api://'; }
 
-mkdir -p "$IHUB_CONF_DIR" "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private/students" "$IHUB_BACKUP_DIR" "$TMPDIR"
+mkdir -p "$IHUB_CONF_DIR" "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private/students" "$IHUB_BACKUP_DIR" "$SRC_TMP"
 chmod 777 "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private" "$IHUB_BACKUP_DIR"
 pg_password=$(openssl rand -hex 16)
 reader_password=$(openssl rand -hex 16)
@@ -88,7 +90,7 @@ pass "the stack is healthy behind Nginx and the mart is readable"
 pass "only the web app is public"
 
 # --- 2. No source code left, only this release's images ----------------------------------------
-[[ -z $(ls -A "$TMPDIR") ]] || fail "source code was left in $TMPDIR: $(ls "$TMPDIR")"
+[[ -z $(ls -A "$SRC_TMP") ]] || fail "source code was left in $SRC_TMP: $(ls "$SRC_TMP")"
 [[ ! -e $IHUB_STACK_DIR/src && ! -e $IHUB_STACK_DIR/Dockerfile.api ]] || fail "source code is in the stack folder"
 mapfile -t tags < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E '^ihub-(api|web):' | sort)
 [[ ${tags[*]} == "ihub-api:$sha_a ihub-web:$sha_a" ]] || fail "unexpected iHub images: ${tags[*]}"
@@ -131,7 +133,7 @@ grep -q "Switching back to ${sha_a:0:12}" "$work/failed.log" || fail "the deploy
 compose up --detach --wait --wait-timeout 300 >/dev/null
 [[ $(running_tag) == "$sha_a" ]] || fail "the previous release is not the one running"
 [[ -z $(docker image ls -q "ihub-api:$sha_b") ]] || fail "the failed release's images were kept"
-[[ -z $(ls -A "$TMPDIR") ]] || fail "the failed deploy left source code behind"
+[[ -z $(ls -A "$SRC_TMP") ]] || fail "the failed deploy left source code behind"
 curl -fsS "$BASE/healthz" >/dev/null || fail "the previous release is not serving"
 pass "an unhealthy release is undone, its images removed, and the previous one serves"
 
