@@ -100,8 +100,9 @@ pass "no source code or build cache remains; only ihub-*:${sha_a:0:12} images"
 
 # --- 3. App data in PostgreSQL; the DBeaver login reads and cannot write ----------------------
 reader() { compose exec -T -e PGPASSWORD="$reader_password" postgres psql -h 127.0.0.1 -U ihub_reader -d ihub -tAc "$1"; }
-[[ $(reader "SELECT count(*) FROM information_schema.tables WHERE table_schema IN ('auth','workspace','reporting')") -gt 5 ]] ||
-  fail "the app's tables are not in PostgreSQL"
+# The API creates the auth schema when it starts; workspace and reporting appear on first use.
+[[ $(reader "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'auth'") -ge 5 ]] ||
+  fail "the app's account tables are not in PostgreSQL"
 reader "SELECT count(*) FROM auth.users" >/dev/null || fail "the reader cannot read the app's tables"
 if reader "CREATE TABLE public.x (i int)" >/dev/null 2>&1; then fail "the reader could create a table"; fi
 pass "the app's data is in PostgreSQL; ihub_reader can read it and change nothing"

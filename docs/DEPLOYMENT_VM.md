@@ -78,8 +78,8 @@ PostgreSQL listens on the server's own `127.0.0.1:5432` only; reach it through S
 | `marts` | the research star schema (`fact_publication`, `fact_authorship`, `dim_*`, `bridge_*`), loaded from the week's data release; the release is the schema's comment |
 | `meta` | pipeline run information from the same release |
 | `auth` | users, roles, sign-in audit log (personal data: handle with care) |
-| `workspace` | saved charts and dashboards |
-| `reporting` | quarterly reporting entries, assignments and the append-only audit log |
+| `workspace` | saved charts and dashboards (appears when the first one is saved) |
+| `reporting` | quarterly reporting entries, assignments and the append-only audit log (only with `IHUB_REPORTING_ENABLED=true`) |
 
 Without DBeaver: `ssh -p <port> -L 5432:127.0.0.1:5432 <admin>@<server IP>`, then connect any client to `localhost:5432`.
 
