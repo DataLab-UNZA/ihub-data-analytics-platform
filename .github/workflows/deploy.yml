@@ -2,25 +2,14 @@ name: Deploy
 
 # Builds the two images of the web app (Next.js front end, and the research API
 # with the newest data release built in) and deploys them to Google Cloud Run as
-# one service with two containers (deploy/service.yaml, ADR-007). Runs on every merge to main that changes the app (after approval in the
-# "production" environment), by hand (optionally for an older commit, to roll
-# back) and from the Pipeline workflow after a data refresh.
+# one service with two containers (deploy/service.yaml, ADR-007). Since the move to
+# the VM (ADR-023) it runs only by hand (optionally for an older commit, to roll
+# back), and from the Pipeline workflow when CLOUD_RUN_ENABLED is true; merges to
+# main deploy to the VM (deploy-vm.yml).
 # Authenticates with Workload Identity Federation: no keys are stored anywhere.
 # See docs/DEPLOYMENT.md.
 
 on:
-  push:
-    branches: [main]
-    # Changes that cannot affect the running app do not ask for a production deploy.
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "tests/**"
-      - "scripts/make_context_pack.py"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/context-pack.yml"
   workflow_dispatch:
     inputs:
       ref:

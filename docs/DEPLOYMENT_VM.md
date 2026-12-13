@@ -1,11 +1,11 @@
 # Deploying to the virtual machine
 
-How iHub is hosted on an Ubuntu virtual machine instead of Google Cloud Run. The reasons and the design are in [ADR-023](decisions/ADR-023-hosting-on-a-virtual-machine.md). Cloud Run keeps working ([DEPLOYMENT.md](DEPLOYMENT.md)) until the team retires it.
+How iHub is hosted on an Ubuntu virtual machine instead of Google Cloud Run. The reasons and the design are in [ADR-023](decisions/ADR-023-hosting-on-a-virtual-machine.md). Merges to `main` deploy to the VM only, once CI has passed; Cloud Run ([DEPLOYMENT.md](DEPLOYMENT.md)) is deployed only by hand until the team retires it.
 
 ```
 browser ──► Nginx :80/:443 ──► ihub-web (Next.js, 127.0.0.1:3000) ──► ihub-api (FastAPI, 127.0.0.1:8000)
                                                                           └── /var/lib/ihub (mart, accounts, reporting)
-merge to main ──► Deploy to VM (GitHub) ──ssh──► deploy.sh: build beside the live release ──► switch ──► health check
+merge to main ──► CI passes ──► Deploy to VM (GitHub) ──ssh──► deploy.sh: build beside the live release ──► switch ──► health check
 Monday 02:00 UTC  Pipeline publishes data-YYYY-MM-DD ──► Monday 05:00 UTC  ihub-data.timer checks and swaps it in
 Every night 01:30 UTC  ihub-backup.timer copies accounts, saved charts and reporting
 ```
@@ -75,7 +75,7 @@ Sign-in cookies are marked Secure only over HTTPS, so move to HTTPS before real 
 
 ## 5. Deploys from GitHub
 
-`Deploy to VM` (`.github/workflows/deploy-vm.yml`) deploys every merge to `main`, or any commit by hand (Actions → Deploy to VM → Run workflow; an older commit rolls back). It skips itself until `VM_HOST` is set. In GitHub → repository → **Settings → Secrets and variables → Actions**:
+`Deploy to VM` (`.github/workflows/deploy-vm.yml`) deploys every merge to `main` as soon as CI has passed on it (a red CI deploys nothing), or any commit by hand (Actions → Deploy to VM → Run workflow; an older commit rolls back). It skips itself until `VM_HOST` is set. In GitHub → repository → **Settings → Secrets and variables → Actions**:
 
 - variables: `VM_HOST` = the server IP (or domain), `VM_SSH_PORT` = the SSH port, optionally `VM_PUBLIC_URL`;
 - secrets: `VM_SSH_KEY` = the contents of `ihub_deploy` (the private key), `VM_SSH_KNOWN_HOSTS` = the output of `ssh-keyscan -p <ssh port> <server IP>`.

@@ -6,6 +6,8 @@ name: Pipeline
 # 2. live-commit: finds the commit that is currently live on Cloud Run.
 # 3. redeploy: rebuilds that same commit with the new data, so a data refresh
 #    never ships code that has not been approved for production.
+# Steps 2 and 3 run only while the repository variable CLOUD_RUN_ENABLED is true.
+# The VM (ADR-023) fetches the new release itself (ihub-data.timer, Mondays 05:00 UTC).
 # API credentials are secrets of the "pipeline" environment (main only).
 # See docs/DEPLOYMENT.md.
 
@@ -75,6 +77,7 @@ jobs:
   live-commit:
     name: live-commit
     needs: build-data
+    if: vars.CLOUD_RUN_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1,6 +1,7 @@
-# Deploy to the VM (ADR-023): signs in over SSH with a deploy key and runs a deploy of the
-# commit on the server (deploy/vm/deploy.sh builds it beside the live release, switches over
-# and switches back if it is not healthy). Nothing is built or stored in GitHub. Every run
+# Deploy to the VM (ADR-023), the only automatic deploy: every push to main is deployed once
+# CI has passed on it. Signs in over SSH with a deploy key that can only start a deploy;
+# deploy/vm/deploy.sh on the server builds the commit beside the live release, switches over
+# and switches back if it is not healthy. Nothing is built or stored in GitHub. Every run
 # skips itself until VM_HOST is set.
 #
 # Settings (repository → Settings → Secrets and variables → Actions):
@@ -11,17 +12,10 @@
 name: Deploy to VM
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "tests/**"
-      - "scripts/make_context_pack.py"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/pull_request_template.md"
-      - ".github/workflows/ci.yml"
-      - ".github/workflows/context-pack.yml"
   workflow_dispatch:
     inputs:
       ref:
@@ -39,13 +33,17 @@ permissions:
 jobs:
   deploy:
     name: deploy
-    if: vars.VM_HOST != ''
+    # Automatic runs: only for a push to main whose CI passed (not for pull requests).
+    if: >-
+      vars.VM_HOST != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     environment:
       name: production-vm
       url: ${{ vars.VM_PUBLIC_URL || format('http://{0}', vars.VM_HOST) }}
     env:
-      REF: ${{ inputs.ref || github.sha }}
+      REF: ${{ inputs.ref || github.event.workflow_run.head_sha || github.sha }}
     timeout-minutes: 45
     steps:
       - name: Check the commit name

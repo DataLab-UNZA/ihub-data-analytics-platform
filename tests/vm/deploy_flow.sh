@@ -205,6 +205,9 @@ section "The deploy key's forced command deploys the commit it is sent"
 check "ssh-deploy.sh deploys D" \
   sudo -u ihub -H env IHUB_HEALTH_TIMEOUT=6 SSH_ORIGINAL_COMMAND="$d" /opt/ihub/current/deploy/vm/ssh-deploy.sh
 check "D is live" [ "$(live)" = "$d" ]
+check "signing in without naming a commit deploys nothing" fails \
+  sudo -u ihub -H env SSH_ORIGINAL_COMMAND= /opt/ihub/current/deploy/vm/ssh-deploy.sh
+check "D is still live" [ "$(live)" = "$d" ]
 check "ssh-deploy.sh refuses a command" fails \
   sudo -u ihub -H env SSH_ORIGINAL_COMMAND='rm -rf /' /opt/ihub/current/deploy/vm/ssh-deploy.sh
 
