@@ -22,6 +22,7 @@ export const NAV_ITEMS = [
       { id: 'coverage', label: 'Source coverage', href: '/coverage' },
     ],
   },
+  { id: 'students', label: 'Students', href: '/students', permission: 'students:read' },
   {
     id: 'people',
     label: 'Organisation',
