@@ -9,6 +9,7 @@
 set -euo pipefail
 # shellcheck source=deploy/vm/common.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common.sh"
+cd "$IHUB_HOME" # uv and git read settings from the current folder: never an unrelated one
 
 [[ $(id -un) == ihub ]] || die "run this as the ihub user: sudo -u ihub $0"
 keep_days="${IHUB_BACKUP_DAYS:-14}"

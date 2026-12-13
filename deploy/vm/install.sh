@@ -59,6 +59,7 @@ while (($#)); do
 done
 
 [[ $(id -u) == 0 ]] || die "run this with sudo"
+cd /
 # shellcheck source=/dev/null
 . /etc/os-release
 [[ ${ID:-} == ubuntu ]] || die "this script supports Ubuntu only (found ${PRETTY_NAME:-unknown})"
@@ -68,7 +69,9 @@ done
 [[ -z $deploy_key || $deploy_key =~ ^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa)\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9@._-]+)?$ ]] ||
   die "--deploy-key must be one SSH public key line (type, key and an optional one-word comment)"
 
-as_ihub() { sudo -u ihub -H "$@"; }
+# Commands run as ihub start in its home, not in the folder install.sh was started from:
+# uv and git read settings from the current folder, and ihub may not read an admin's home.
+as_ihub() { (cd "$HOME_DIR" && sudo -u ihub -H "$@"); }
 
 # Sets KEY=value in an env file when the key is there with an empty value. The value goes
 # through printf (a shell builtin), so a secret never appears in a process's arguments.

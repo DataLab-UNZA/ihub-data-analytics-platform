@@ -12,6 +12,7 @@
 set -euo pipefail
 # shellcheck source=deploy/vm/common.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common.sh"
+cd "$IHUB_HOME" # uv and git read settings from the current folder: never an unrelated one
 
 readonly KEEP_RELEASES=3
 REF="${1:-main}"
