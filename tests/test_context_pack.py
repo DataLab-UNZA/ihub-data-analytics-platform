@@ -34,6 +34,18 @@ def test_pack_has_every_section_and_fits() -> None:
     assert "class `Connector(ABC)`" in pack
 
 
+def test_pack_shortens_interfaces_instead_of_cutting_sections(monkeypatch) -> None:
+    # As the code grows, the longest interface lists give way; later sections stay whole.
+    full = len(pack_module.build())
+    monkeypatch.setattr(pack_module, "MAX_CHARS", full - 4_000)
+    pack = pack_module.build()
+    assert len(pack) <= pack_module.MAX_CHARS
+    assert "Pack cut at" not in pack
+    assert "## Source settings" in pack
+    assert "lines left out to fit; ask for the file" in pack
+    assert "class `Connector(ABC)`" in pack
+
+
 def test_tree_summarises_test_modules_in_one_line() -> None:
     tree = pack_module.folder_tree()
     assert "test_context_pack.py" not in tree

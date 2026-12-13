@@ -26,9 +26,9 @@ from ihub.auth.config import AuthConfig
 from ihub.auth.email_codes import EmailCodeService
 from ihub.auth.google import GoogleOAuthClient
 from ihub.auth.service import AuthService, SignInResult
-from ihub.auth.sqlite_store import SqliteAuthStore
 from ihub.auth.store import AuthStore
 from ihub.auth.tokens import TokenService
+from tests import store_backends
 
 DOMAIN = "unza.ac.zm"
 SECRET = b"test-secret-of-at-least-thirty-two-bytes"
@@ -173,7 +173,7 @@ def make_harness(
     )
     db_path = tmp_path / "auth.sqlite"
     if store is None:
-        store = SqliteAuthStore(db_path)
+        store = store_backends.auth_store(tmp_path)
     email = RecordingEmailSender()
     google = FakeGoogle()
     service = AuthService(

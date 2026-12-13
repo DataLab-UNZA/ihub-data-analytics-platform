@@ -9,25 +9,16 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
-from typing import Any
 
+from ihub.workspace.documents import to_document
 from ihub.workspace.models import Chart, Dashboard, DashboardItem, NativeFilter
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS charts (chart_id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS dashboards (dashboard_id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 """
-
-
-def _encode(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.astimezone(UTC).isoformat(timespec="microseconds")
-    if isinstance(value, frozenset | set | tuple):
-        return sorted(value) if isinstance(value, frozenset | set) else list(value)
-    raise TypeError(f"Cannot store {type(value).__name__}")
 
 
 class _Database:
@@ -69,7 +60,7 @@ class SqliteChartRepository:
         return [self._chart(row[0]) for row in rows]
 
     def save(self, chart: Chart) -> None:
-        doc = json.dumps(asdict(chart), default=_encode)
+        doc = to_document(chart)
         with self._db.connect() as con:
             con.execute(
                 "INSERT INTO charts VALUES (?, ?) "
@@ -109,7 +100,7 @@ class SqliteDashboardRepository:
         return [self._dashboard(row[0]) for row in rows]
 
     def save(self, dashboard: Dashboard) -> None:
-        doc = json.dumps(asdict(dashboard), default=_encode)
+        doc = to_document(dashboard)
         with self._db.connect() as con:
             con.execute(
                 "INSERT INTO dashboards VALUES (?, ?) "

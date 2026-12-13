@@ -9,6 +9,7 @@ from ihub.auth.errors import InvalidRequestError, InvalidTokenError
 from ihub.auth.rbac import Role
 from ihub.auth.tokens import ACCESS_AUDIENCE, ISSUER, RefreshTokenReuseError
 from tests.auth_helpers import SECRET, STAFF, Harness, make_harness
+from tests.store_backends import sqlite_only
 
 
 @pytest.fixture
@@ -108,6 +109,7 @@ def test_sign_out_ends_the_session(h: Harness) -> None:
     h.service.sign_out("unknown-token")  # signing out twice, or with junk, is harmless
 
 
+@sqlite_only
 def test_refresh_tokens_are_stored_only_as_hashes(h: Harness) -> None:
     result = h.sign_in_by_email()
     assert result.refresh_token.encode() not in h.db_path.read_bytes()

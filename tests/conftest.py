@@ -1,9 +1,13 @@
 """Shared test fixtures."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import duckdb
 import pytest
+
+from ihub.db.postgres import close_pools
+from tests.store_backends import database_url_for_tests, drop_test_schemas
 
 #: Settings that change how sign-in and mail behave. dbt loads a local .env into the
 #: process environment, so without this a developer's real SMTP or auth settings could
@@ -144,3 +148,12 @@ def insights_db(tmp_path_factory: pytest.TempPathFactory) -> Path:
     from tests.insights_helpers import build_insights_db
 
     return build_insights_db(tmp_path_factory.mktemp("insights") / "insights.duckdb")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _postgres_cleanup() -> Iterator[None]:
+    """Drop the schemas PostgreSQL-backed tests created, and close the pools (ADR-024)."""
+    yield
+    if database_url_for_tests():
+        drop_test_schemas()
+    close_pools()

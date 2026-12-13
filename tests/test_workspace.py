@@ -10,6 +10,7 @@ from ihub.auth.errors import InvalidRequestError, NotFoundError, PermissionDenie
 from ihub.auth.rbac import Role
 from ihub.workspace.service import WorkspaceService
 from ihub.workspace.sqlite_store import SqliteWorkspaceStore
+from tests import store_backends
 from tests.auth_helpers import ADMIN, STAFF, Harness, make_harness
 
 ANALYST = "test.analyst@unza.ac.zm"
@@ -23,7 +24,7 @@ def h(tmp_path: Path) -> Harness:
 
 @pytest.fixture
 def ws(tmp_path: Path) -> WorkspaceService:
-    return WorkspaceService(SqliteWorkspaceStore(tmp_path / "workspace.sqlite"))
+    return WorkspaceService(store_backends.workspace_store(tmp_path))
 
 
 def people(h: Harness):

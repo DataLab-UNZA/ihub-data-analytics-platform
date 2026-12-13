@@ -28,9 +28,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 #: Folders whose subfolders are listed in the folder tree without their files: the recorded
 #: responses would only fill the pack, the dbt models have a section of their own, and the
-#: Next.js app (web/) is documented in web/README.md.
-COLLAPSED_FOLDERS = ("tests/fixtures/", "transform/models/", "web/")
+#: Next.js app (web/) is documented in web/README.md. The ADRs in docs/decisions/ are named
+#: where CLAUDE.md cites them; the server files are described in docs/DEPLOYMENT_VM.md.
+COLLAPSED_FOLDERS = ("tests/fixtures/", "transform/models/", "web/", "docs/", "deploy/")
 MAX_CHARS = 44_000  # about 10,350 tokens: leaves most of a free chat for the work itself
+#: Interfaces never shortened to fit MAX_CHARS: every connector and every route uses them.
+KEEP_IN_FULL = ("src/ihub/connectors/base.py", "src/ihub/auth/rbac.py")
 REPO_URL = "https://github.com/DataLab-UNZA/ihub-data-analytics-platform"
 #: Packages used through a few names only. For each module: None shows it in full, a
 #: tuple shows only those names (an empty tuple: its summary line), and modules that are
@@ -60,6 +63,10 @@ BRIEF_PACKAGES: dict[str, dict[str, tuple[str, ...] | None]] = {
     },
     # Student dashboard from private extracts (ADR-022): routes call analytics.dashboard.
     "students": {"analytics.py": (), "source.py": ()},
+    # PostgreSQL connections for the stores (ADR-024); stores are chosen in ihub.storage.
+    "db": {},
+    # The VM's data refresh and the mart copy into PostgreSQL (ADR-024).
+    "warehouse": {"refresh.py": ("refresh",), "load.py": ("load_mart",)},
 }
 
 # Files bundled with the pack in the zip, next to context-pack.md.
@@ -186,9 +193,15 @@ def _is_plain_data_class(node: ast.AST) -> bool:
     )
 
 
-def interfaces() -> str:
-    """Public classes and functions in src/ihub, with their first docstring line."""
-    out: list[str] = []
+def interfaces(budget: int | None = None) -> str:
+    """Public classes and functions in src/ihub, with their first docstring line.
+
+    With ``budget``, the modules with the longest lists are shortened to their summary line,
+    one at a time, until the section fits (``KEEP_IN_FULL`` modules never are). The pack
+    grows with the code, and this is the section that grows, so it gives way first instead
+    of the sections after it being cut off.
+    """
+    blocks: list[tuple[str, list[str]]] = []
     for path in sorted((ROOT / "src" / "ihub").rglob("*.py")):
         # "_" modules are private: they are not called by other code, so not an interface.
         if path.name.startswith("_") and path.name not in ("__init__.py", "__main__.py"):
@@ -226,9 +239,21 @@ def interfaces() -> str:
         if items or summary_only:
             rel = path.relative_to(ROOT).as_posix()
             module_doc = _first_line(tree)
-            out.append(f"**`{rel}`**" + (f": {module_doc}" if module_doc else ""))
-            out.extend(items)
-    return "\n".join(out) or "(no public functions yet)"
+            blocks.append((f"**`{rel}`**" + (f": {module_doc}" if module_doc else ""), items))
+
+    def render() -> str:
+        return "\n".join(line for header, items in blocks for line in (header, *items))
+
+    if budget is not None:
+        longest_first = sorted(range(len(blocks)), key=lambda i: -len("\n".join(blocks[i][1])))
+        for i in longest_first:
+            if len(render()) <= budget:
+                break
+            header, items = blocks[i]
+            if not items or any(f"`{rel}`" in header for rel in KEEP_IN_FULL):
+                continue
+            blocks[i] = (f"{header} ({len(items)} lines left out to fit; ask for the file)", [])
+    return render() or "(no public functions yet)"
 
 
 def dbt_models() -> str:
@@ -255,16 +280,11 @@ def open_issues(issues_json: Path | None) -> str:
 
 def deployment_summary() -> str:
     text = _read("docs/DEPLOYMENT.md")
+    # The VM is the live host (ADR-024): keep the note that says so and the workflow table;
+    # Cloud Run's approval steps are in docs/DEPLOYMENT.md for the rare manual deploy.
     intro = text.split("\n## ", 1)[0].split("\n", 1)[-1].strip()
-    return "\n\n".join(
-        part
-        for part in (
-            intro,
-            section(text, "How it works"),
-            section(text, "Approving a deployment"),
-        )
-        if part
-    )
+    note = "\n".join(line for line in intro.splitlines() if line.startswith(">"))
+    return "\n\n".join(part for part in (note, section(text, "How it works")) if part)
 
 
 def build(issues_json: Path | None = None) -> str:
@@ -274,6 +294,7 @@ def build(issues_json: Path | None = None) -> str:
     commit = _run("git", "rev-parse", "--short", "HEAD") or "unknown"
     built = datetime.now(UTC)
     when = f"{built:%B} {built.day}, {built:%Y} at {built:%H:%M} UTC"
+    api = interfaces()
 
     parts = [
         "# iHub Data Analytics Platform: context pack",
@@ -286,13 +307,16 @@ def build(issues_json: Path | None = None) -> str:
         "## Open issues\n\n" + open_issues(issues_json),
         "## Deployment\n\n" + deployment_summary(),
         "## Folder tree\n\n```\n" + folder_tree() + "\n```",
-        "## Key Python interfaces\n\n" + interfaces(),
+        "## Key Python interfaces\n\n" + api,
         "## dbt models\n\n" + dbt_models(),
         "## Source settings (config/sources.yml)\n\n```yaml\n"
         + without_comment_lines(_read("config/sources.yml"))
         + "\n```",
     ]
     pack = "\n\n".join(p.strip() for p in parts) + "\n"
+    if len(pack) > MAX_CHARS:
+        # The interfaces give way first: they get whatever room the other sections leave.
+        pack = pack.replace(api, interfaces(MAX_CHARS - (len(pack) - len(api))), 1)
     if len(pack) > MAX_CHARS:
         note = f"\n\n(Pack cut at {MAX_CHARS:,} characters. Ask the student for any file.)\n"
         pack = pack[: MAX_CHARS - len(note)] + note
