@@ -33,11 +33,14 @@ permissions:
 jobs:
   deploy:
     name: deploy
-    # Automatic runs: only for a push to main whose CI passed (not for pull requests).
+    # Automatic runs: only for a push to main of this repository whose CI passed (never for
+    # pull requests or forks).
     if: >-
       vars.VM_HOST != '' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     environment:
       name: production-vm
@@ -54,7 +57,24 @@ jobs:
             exit 1
           fi
 
+      # CI runs can finish out of order: an automatic run deploys only the newest commit on
+      # main, so an older one never replaces it (the newer commit's own run deploys that).
+      - name: Check the commit is still the newest on main
+        id: newest
+        if: github.event_name == 'workflow_run'
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          tip="$(git ls-remote "$REPO_URL" refs/heads/main | cut -f1)"
+          if [ "$tip" = "$REF" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped \`$REF\`: main has moved on to \`$tip\`, which deploys itself once its CI passes." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Set up the SSH key
+        if: steps.newest.outputs.deploy != 'false'
         env:
           SSH_KEY: ${{ secrets.VM_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
@@ -65,6 +85,7 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
 
       - name: Deploy on the VM
+        if: steps.newest.outputs.deploy != 'false'
         env:
           HOST: ${{ vars.VM_HOST }}
           PORT: ${{ vars.VM_SSH_PORT || '22' }}
