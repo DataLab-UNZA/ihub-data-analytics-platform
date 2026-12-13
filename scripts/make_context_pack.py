@@ -60,6 +60,10 @@ BRIEF_PACKAGES: dict[str, dict[str, tuple[str, ...] | None]] = {
     },
     # Student dashboard from private extracts (ADR-022): routes call analytics.dashboard.
     "students": {"analytics.py": (), "source.py": ()},
+    # PostgreSQL connections for the stores (ADR-024); stores are chosen in ihub.storage.
+    "db": {},
+    # The VM's data refresh and the mart copy into PostgreSQL (ADR-024).
+    "warehouse": {"refresh.py": ("refresh",), "load.py": ("load_mart",)},
 }
 
 # Files bundled with the pack in the zip, next to context-pack.md.
@@ -255,16 +259,11 @@ def open_issues(issues_json: Path | None) -> str:
 
 def deployment_summary() -> str:
     text = _read("docs/DEPLOYMENT.md")
+    # The VM is the live host (ADR-024): keep the note that says so and the workflow table;
+    # Cloud Run's approval steps are in docs/DEPLOYMENT.md for the rare manual deploy.
     intro = text.split("\n## ", 1)[0].split("\n", 1)[-1].strip()
-    return "\n\n".join(
-        part
-        for part in (
-            intro,
-            section(text, "How it works"),
-            section(text, "Approving a deployment"),
-        )
-        if part
-    )
+    note = "\n".join(line for line in intro.splitlines() if line.startswith(">"))
+    return "\n\n".join(part for part in (note, section(text, "How it works")) if part)
 
 
 def build(issues_json: Path | None = None) -> str:

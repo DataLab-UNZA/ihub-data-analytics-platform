@@ -11,9 +11,9 @@ from ihub.auth.service import AuthService
 from ihub.mart import org_units
 from ihub.reporting.models import Unit
 from ihub.reporting.service import ReportingService, UnitDirectory
-from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.reporting.suggestions import mart_publication_finder
 from ihub.settings import Settings
+from ihub.storage import is_durable, reporting_store
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +39,13 @@ def build_reporting_service(
 ) -> ReportingService | None:
     """The service, or None when reporting is switched off (the default).
 
-    It never starts on Cloud Run, even when switched on: the disk there is temporary, so
-    submitted records would be lost (ADR-019). Cloud Run sets ``K_SERVICE`` in every
-    container.
+    Without PostgreSQL it never starts on Cloud Run, even when switched on: the disk there
+    is temporary, so submitted records would be lost (ADR-019). Cloud Run sets ``K_SERVICE``
+    in every container.
     """
     if not settings.ihub_reporting_enabled:
         return None
-    if "K_SERVICE" in environ:
+    if "K_SERVICE" in environ and not is_durable(settings):
         logger.error(
             "IHUB_REPORTING_ENABLED is set, but quarterly reporting does not start on Cloud "
             "Run: its disk is temporary and records would be lost (ADR-019)."
@@ -57,7 +57,7 @@ def build_reporting_service(
         return (user.name or user.email) if user else None
 
     return ReportingService(
-        SqliteReportingStore(settings.ihub_reporting_db_path),
+        reporting_store(settings),
         mart_units(database_path, settings.ihub_reporting_school),
         lambda user_id: auth_service().find_user(user_id) is not None,
         name_of=name_of,

@@ -3,7 +3,7 @@ name: Deploy
 # Builds the two images of the web app (Next.js front end, and the research API
 # with the newest data release built in) and deploys them to Google Cloud Run as
 # one service with two containers (deploy/service.yaml, ADR-007). Since the move to
-# the VM (ADR-023) it runs only by hand (optionally for an older commit, to roll
+# the VM (ADR-024) it runs only by hand (optionally for an older commit, to roll
 # back), and from the Pipeline workflow when CLOUD_RUN_ENABLED is true; merges to
 # main deploy to the VM (deploy-vm.yml).
 # Authenticates with Workload Identity Federation: no keys are stored anywhere.

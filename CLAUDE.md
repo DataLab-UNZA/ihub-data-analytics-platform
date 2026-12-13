@@ -35,7 +35,7 @@ sources -> connectors (Python) -> raw -> staging -> intermediate -> marts -> Fas
 - **Front end** (`web/`): Next.js, the only user interface (ADR-007). Pages call `web/src/services/*`, which call the API from the server.
 - **Auth** (`src/ihub/auth/`): Google or email-code sign-in, API-issued tokens and role-based access control (ADR-010). Protect routes with `require(Permission...)`.
 - **Pipeline:** a scheduled GitHub Action runs the connectors and `dbt build`, then publishes `ihub.duckdb` as a GitHub Release asset.
-- **Deployment:** an Ubuntu VM (ADR-023, `docs/DEPLOYMENT_VM.md`): API and Next.js run as systemd services behind Nginx. Each push to `main` deploys once CI passes, and rolls back if `/healthz` fails. Cloud Run is deployed only by hand.
+- **Deployment:** an Ubuntu VM (ADR-024, `docs/DEPLOYMENT_VM.md`): Docker Compose runs Nginx, web, API and PostgreSQL. Each push to `main` deploys once CI passes: the images are built on the VM, the source is then deleted, and a release that is not healthy is undone. The app's own data is in PostgreSQL (`IHUB_DATABASE_URL`; SQLite when unset), and the mart is copied there for DBeaver. Cloud Run is deployed only by hand.
 
 ### Research mart (star schema)
 

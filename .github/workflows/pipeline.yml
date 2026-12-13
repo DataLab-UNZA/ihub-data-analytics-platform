@@ -7,7 +7,7 @@ name: Pipeline
 # 3. redeploy: rebuilds that same commit with the new data, so a data refresh
 #    never ships code that has not been approved for production.
 # Steps 2 and 3 run only while the repository variable CLOUD_RUN_ENABLED is true.
-# The VM (ADR-023) fetches the new release itself (ihub-data.timer, Mondays 05:00 UTC).
+# The VM (ADR-024) fetches the new release itself (ihub-data.timer, Mondays 05:00 UTC).
 # API credentials are secrets of the "pipeline" environment (main only).
 # See docs/DEPLOYMENT.md.
 

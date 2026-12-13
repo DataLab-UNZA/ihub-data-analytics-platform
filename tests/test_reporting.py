@@ -46,11 +46,13 @@ from ihub.reporting.models import (
 from ihub.reporting.report import build_report
 from ihub.reporting.service import DuplicateActivityError, ReportingService
 from ihub.reporting.sqlite_store import SqliteReportingStore
-from ihub.reporting.store import EntryQuery
+from ihub.reporting.store import EntryQuery, ReportingStore
 from ihub.reporting.suggestions import Suggestion, mart_publication_finder, same_person
 from ihub.reporting.summary import last_day, summarise
 from ihub.settings import Settings
+from tests import store_backends
 from tests.auth_helpers import ADMIN, STAFF, make_harness
+from tests.store_backends import sqlite_only
 
 SCHOOL = Unit("unza/nas", "School of Natural and Applied Sciences", "school", "unza/nas")
 CHEM = Unit("unza/nas/chemistry", "Pure and Applied Chemistry", "department", "unza/nas")
@@ -71,7 +73,7 @@ def person(name: str, role: Role = Role.MEMBER) -> Principal:
 @dataclass
 class World:
     service: ReportingService
-    store: SqliteReportingStore
+    store: ReportingStore
     path: Path
     admin = person("admin", Role.ADMIN)
     author = person("author")
@@ -101,7 +103,7 @@ class World:
 @pytest.fixture
 def world(tmp_path: Path) -> World:
     path = tmp_path / "reporting.sqlite"
-    store = SqliteReportingStore(path)
+    store = store_backends.reporting_store(tmp_path)
     service = ReportingService(store, lambda: [SCHOOL, CHEM, PHYS], lambda _: True)
     w = World(service, store, path)
     for who, unit, role in (
@@ -384,6 +386,7 @@ def test_editing_into_a_duplicate_is_refused(world: World) -> None:
         world.service.update(world.author, other.entry_id, version=1, data=PAPER)
 
 
+@sqlite_only
 def test_the_database_itself_refuses_a_duplicate(world: World) -> None:
     """Even if two requests pass the check together, the unique index stops the second."""
     first = world.create()
@@ -461,6 +464,7 @@ def test_every_change_is_audited_with_before_and_after(world: World) -> None:
         world.service.audit(world.head)
 
 
+@sqlite_only
 def test_the_audit_log_cannot_be_rewritten(world: World) -> None:
     world.create()
     for statement in ("UPDATE audit_log SET actor_id = 'x'", "DELETE FROM audit_log"):
@@ -476,6 +480,7 @@ def test_a_refused_change_leaves_no_audit_record(world: World) -> None:
     assert len(world.service.audit(world.admin)) == before
 
 
+@sqlite_only
 def test_records_survive_reopening_the_store(world: World) -> None:
     entry = world.submitted()
     reopened = SqliteReportingStore(world.path)
@@ -1304,6 +1309,7 @@ def test_equipment_is_no_longer_collected(world: World, api) -> None:
     assert "equipment" not in figures and "equipment_down" not in figures["attention"]
 
 
+@sqlite_only
 def test_equipment_recorded_before_is_left_in_the_store_unread(world: World) -> None:
     entry = world.create()
     with sqlite3.connect(world.path) as con:

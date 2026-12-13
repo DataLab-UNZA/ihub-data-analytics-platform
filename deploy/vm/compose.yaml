@@ -1,0 +1,153 @@
+# The iHub stack on the VM (ADR-024), run by deploy.sh as the Compose project "ihub":
+#
+#   nginx    the only public container (port 80), forwards to the web app
+#   web      Next.js front end; calls the API inside the stack
+#   api      FastAPI; reads the research data file and keeps the app's data in PostgreSQL
+#   postgres PostgreSQL 17; listens on the server's localhost only (DBeaver via SSH tunnel)
+#   jobs (profile "jobs", started by systemd timers, never left running):
+#     warehouse  installs the newest data release and loads the mart into PostgreSQL
+#     backup     a checked pg_dump of the whole database, kept IHUB_BACKUP_DAYS days
+#
+# deploy.sh writes .env beside this file: IHUB_TAG (the commit whose images run) and the
+# host folders. Secrets come from the env files in IHUB_CONF_DIR, never from this file.
+name: ihub
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:17-alpine
+    env_file: ["${IHUB_CONF_DIR:?}/postgres.env"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+    ports: ["127.0.0.1:${IHUB_PG_PORT:-5432}:5432"]
+    networks: [app]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  api:
+    <<: *hardening
+    image: ihub-api:${IHUB_TAG:?}
+    env_file: ["${IHUB_CONF_DIR:?}/api.env"]
+    environment:
+      IHUB_DUCKDB_PATH: /app/data/ihub.duckdb
+      IHUB_STAFF_ROSTER_PATH: /app/private/staff_roster.csv
+      IHUB_STUDENT_RECORDS_DIR: /app/private/students
+    volumes:
+      - ${IHUB_DATA_DIR:?}/data:/app/data:ro
+      - ${IHUB_DATA_DIR:?}/private:/app/private:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    networks: [app]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  web:
+    <<: *hardening
+    image: ihub-web:${IHUB_TAG:?}
+    env_file: ["${IHUB_CONF_DIR:?}/web.env"]
+    environment:
+      IHUB_API_URL: http://api:8000
+      HOSTNAME: 0.0.0.0
+      PORT: "8080"
+    read_only: true
+    tmpfs: ["/tmp", "/app/.next/cache:uid=1000,gid=1000"]
+    cap_drop: [ALL]
+    networks: [app, edge]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  nginx:
+    <<: *hardening
+    image: nginx:1.28-alpine
+    volumes:
+      - ./nginx/ihub.conf:/etc/nginx/conf.d/default.conf:ro
+    ports: ["${IHUB_HTTP_PORT:-80}:80"]
+    networks: [edge]
+    depends_on:
+      web: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  warehouse:
+    image: ihub-api:${IHUB_TAG:?}
+    profiles: [jobs]
+    command: ["python", "-m", "ihub.warehouse"]
+    env_file: ["${IHUB_CONF_DIR:?}/api.env"]
+    environment:
+      IHUB_DUCKDB_PATH: /app/data/ihub.duckdb
+    volumes:
+      - ${IHUB_DATA_DIR:?}/data:/app/data
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [app]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  backup:
+    image: postgres:17-alpine
+    profiles: [jobs]
+    env_file: ["${IHUB_CONF_DIR:?}/postgres.env"]
+    environment:
+      PGHOST: postgres
+      KEEP_DAYS: ${IHUB_BACKUP_DAYS:-14}
+    volumes:
+      - ${IHUB_BACKUP_DIR:?}:/backups
+    entrypoint: ["/bin/sh", "-euc"]
+    # A custom-format dump, readable by pg_restore, renamed into place only once it is checked.
+    command:
+      - |
+        export PGUSER="$$POSTGRES_USER" PGPASSWORD="$$POSTGRES_PASSWORD" PGDATABASE="$$POSTGRES_DB"
+        name="/backups/ihub-$$(date -u +%Y-%m-%dT%H%M%SZ).dump"
+        pg_dump --format=custom --file="$$name.partial"
+        pg_restore --list "$$name.partial" > /dev/null
+        mv "$$name.partial" "$$name"
+        find /backups -name 'ihub-*.dump.partial' -mmin +60 -delete
+        find /backups -name 'ihub-*.dump' -mtime +"$$KEEP_DAYS" -delete
+        echo "backed up to $$name"
+    security_opt: ["no-new-privileges:true"]
+    networks: [app]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+networks:
+  app: {}
+  edge: {}
+
+volumes:
+  pgdata: {}

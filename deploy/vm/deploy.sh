@@ -1,119 +1,134 @@
 #!/usr/bin/env bash
-# Deploy or roll back iHub on the VM (ADR-023). Runs as the ihub user:
+# Builds and starts one commit of iHub as containers (ADR-024). It is not kept on the server:
+# ihub-deploy unpacks the commit into a temporary folder and runs this copy from it, and
+# deletes the folder afterwards, so no source code stays on the server.
 #
-#   sudo -u ihub /opt/ihub/current/deploy/vm/deploy.sh            # newest main
-#   sudo -u ihub /opt/ihub/current/deploy/vm/deploy.sh 5fbb04d    # a commit, tag or branch
+#   deploy.sh <40-character commit> <unpacked source folder>
 #
-# Each commit is built in its own folder (/opt/ihub/releases/<sha>) while the live release
-# keeps serving. Only a complete build goes live: /opt/ihub/current is switched to it in one
-# step, both services restart, and /healthz must answer within two minutes, otherwise the
-# previous release is switched back. A release built before is reused, so a rollback takes
-# seconds. The three newest releases are kept.
+# 1. build the images ihub-api:<commit> and ihub-web:<commit> from the source;
+# 2. install the stack's configuration (compose.yaml, Nginx, PostgreSQL init) beside the
+#    running one, then switch to it and start the new containers;
+# 3. wait until every container reports healthy; if one does not, go back to the previous
+#    configuration and images and fail;
+# 4. delete every other iHub image and iHub's build cache, which holds source code.
+#
+# Images are built by iHub's own BuildKit builder ("ihub"), so emptying its cache never
+# touches another project's.
 set -euo pipefail
-# shellcheck source=deploy/vm/common.sh
-source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common.sh"
-cd "$IHUB_HOME" # uv and git read settings from the current folder: never an unrelated one
 
-readonly KEEP_RELEASES=3
-REF="${1:-main}"
+readonly SHA=${1:-}
+readonly SRC=${2:-}
+readonly STACK_DIR=${IHUB_STACK_DIR:-/opt/ihub/stack}
+readonly CONF_DIR=${IHUB_CONF_DIR:-/etc/ihub}
+readonly DATA_DIR=${IHUB_DATA_DIR:-/var/lib/ihub}
+readonly BACKUP_DIR=${IHUB_BACKUP_DIR:-/var/backups/ihub}
+readonly HTTP_PORT=${IHUB_HTTP_PORT:-80}
+readonly PG_PORT=${IHUB_PG_PORT:-5432}
+readonly WAIT_SECONDS=${IHUB_HEALTH_TIMEOUT:-300}
+readonly PROJECT=${IHUB_PROJECT:-ihub}
+readonly BUILDER=ihub
+readonly SOURCE_URL=https://github.com/DataLab-UNZA/ihub-data-analytics-platform
 
-[[ $(id -un) == ihub ]] || die "run this as the ihub user: sudo -u ihub $0 $*"
-[[ $REF =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || die "not a commit, tag or branch name: $REF"
-take_lock 900
-
-# --- 1. Find the commit ------------------------------------------------------------------
-log "Fetching $IHUB_REPO_SLUG"
-git -C "$IHUB_REPO_DIR" fetch --quiet --prune --tags origin
-# A branch name means the branch on GitHub; anything else is a commit or a tag.
-sha="$(git -C "$IHUB_REPO_DIR" rev-parse --verify --quiet "refs/remotes/origin/${REF#origin/}^{commit}" ||
-  git -C "$IHUB_REPO_DIR" rev-parse --verify --quiet "${REF}^{commit}")" ||
-  die "no commit, tag or branch called $REF on GitHub"
-short="${sha:0:12}"
-note "$REF is $short: $(git -C "$IHUB_REPO_DIR" log -1 --format=%s "$sha")"
-release="$IHUB_RELEASES/$sha"
-
-# --- 2. Build it beside the live release -------------------------------------------------
-# A release without .ready is incomplete: it is never switched to, and it is removed if this
-# script stops before the build finishes.
-building=""
-remove_partial_build() {
-  if [[ -n $building && ! -f $release/.ready ]]; then rm -rf "$release"; fi
-}
-trap remove_partial_build EXIT
-
-build_release() {
-  building=1
-  rm -rf "$release"
-  mkdir -p "$release"
-  git -C "$IHUB_REPO_DIR" archive "$sha" | tar -x -C "$release"
-
-  log "Python packages (locked, without development tools)"
-  # Bytecode is compiled now: at run time the release folder is read-only to the API.
-  (cd "$release" && uv sync --frozen --no-dev --python 3.12 --compile-bytecode --quiet)
-
-  log "Web app (locked packages, production build)"
-  (
-    cd "$release/web"
-    npm ci --no-audit --no-fund --loglevel=error
-    NEXT_TELEMETRY_DISABLED=1 npm run build
-    # The standalone server serves these from beside itself (as in web/Dockerfile).
-    cp -r public .next/standalone/public
-    cp -r .next/static .next/standalone/.next/static
-    # The build's dependencies are not needed at run time: the standalone server has its own.
-    rm -rf node_modules .next/cache
-  )
-
-  printf '%s\n' "$sha" >"$release/REVISION"
-  touch "$release/.ready"
+log() { printf '==> %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
 }
 
-if [[ -f $release/.ready ]]; then
-  log "Release $short was built before: reusing it"
-else
-  log "Building release $short"
-  build_release
-fi
-touch "$release" # newest first when pruning
-
-# --- 3. Research data, the first time -----------------------------------------------------
-if [[ ! -f $IHUB_DATA/ihub.duckdb ]]; then
-  log "No research data yet: downloading the newest release"
-  IHUB_PYTHON="$release/.venv/bin/python" "$release/deploy/vm/refresh-data.sh" --no-restart
-fi
-
-# --- 4. Switch, restart, check, and switch back if it is not healthy ---------------------
-switch_to() {
-  ln -sfn "$1" "$IHUB_CURRENT.new"
-  mv -Tf "$IHUB_CURRENT.new" "$IHUB_CURRENT"
-}
-restart_all() {
-  restart_service ihub-api.service
-  restart_service ihub-web.service
-}
-
-previous=""
-if [[ -L $IHUB_CURRENT ]]; then previous="$(readlink -f "$IHUB_CURRENT")"; fi
-log "Switching to $short"
-switch_to "$release"
-restart_all
-if ! wait_healthy; then
-  if [[ -n $previous && $previous != "$release" && -f $previous/.ready ]]; then
-    log "Release $short is not healthy: switching back to $(basename "$previous" | cut -c1-12)"
-    switch_to "$previous"
-    restart_all
-    wait_healthy || note "the previous release is not healthy either"
-  fi
-  die "release $short did not become healthy. Logs: sudo journalctl -u ihub-api -u ihub-web -n 200"
-fi
-
-# --- 5. Keep the newest releases, the live one and the one before it ----------------------
-mapfile -t releases < <(find "$IHUB_RELEASES" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' |
-  sort -rn | cut -d' ' -f2-)
-for index in "${!releases[@]}"; do
-  dir="${releases[$index]}"
-  if ((index >= KEEP_RELEASES)) && [[ $dir != "$release" && $dir != "$previous" ]]; then
-    rm -rf "$dir"
-  fi
+[[ $SHA =~ ^[0-9a-f]{40}$ ]] || die "usage: deploy.sh <40-character commit> <source folder>"
+[[ -d $SRC && -f $SRC/Dockerfile.api && -f $SRC/web/Dockerfile ]] || die "no iHub source in $SRC"
+[[ $WAIT_SECONDS =~ ^[1-9][0-9]*$ ]] || die "IHUB_HEALTH_TIMEOUT must be a number of seconds"
+for name in api web postgres; do
+  [[ -r $CONF_DIR/$name.env ]] || die "missing $CONF_DIR/$name.env (run install.sh first)"
 done
+short=${SHA:0:12}
 
+# Deploys never overlap: the second waits up to 30 minutes for the first.
+mkdir -p "$STACK_DIR"
+exec 9>"$STACK_DIR/.deploy.lock"
+flock -w 1800 9 || die "another deploy is still running"
+
+compose() { docker compose --project-name "$PROJECT" --project-directory "$STACK_DIR" -f "$STACK_DIR/compose.yaml" "$@"; }
+tag_of() { sed -n 's/^IHUB_TAG=//p' "$1/.env" 2>/dev/null || true; }
+
+# --- 1. Images ------------------------------------------------------------------------------
+log "Building images for $short"
+mkdir -p "$SRC/data" # Dockerfile.api copies it; the data itself is mounted, never built in
+docker buildx inspect "$BUILDER" >/dev/null 2>&1 ||
+  docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
+build() { # build <image> <context> [docker build options...]
+  local image=$1 context=$2
+  shift 2
+  docker buildx build --builder "$BUILDER" --load --pull --quiet \
+    --label "org.opencontainers.image.revision=$SHA" \
+    --label "org.opencontainers.image.source=$SOURCE_URL" \
+    -t "$image:$SHA" "$@" "$context" >/dev/null
+  note "$image:$short"
+}
+forget_build() { docker buildx prune --builder "$BUILDER" --all --force >/dev/null 2>&1 || true; }
+trap forget_build EXIT # the cache holds source code, even when a build fails
+build ihub-api "$SRC" -f "$SRC/Dockerfile.api"
+build ihub-web "$SRC/web"
+
+# --- 2. Configuration -----------------------------------------------------------------------
+previous_tag=$(tag_of "$STACK_DIR")
+staged="$STACK_DIR.new"
+rm -rf "$staged"
+mkdir -p "$staged"
+cp "$SRC/deploy/vm/compose.yaml" "$staged/compose.yaml"
+cp -r "$SRC/deploy/vm/nginx" "$SRC/deploy/vm/postgres" "$staged/"
+chmod 755 "$staged"/postgres/initdb/*.sh
+cat >"$staged/.env" <<ENV
+IHUB_TAG=$SHA
+IHUB_CONF_DIR=$CONF_DIR
+IHUB_DATA_DIR=$DATA_DIR
+IHUB_BACKUP_DIR=$BACKUP_DIR
+IHUB_HTTP_PORT=$HTTP_PORT
+IHUB_PG_PORT=$PG_PORT
+ENV
+docker compose --project-name "$PROJECT" --project-directory "$staged" -f "$staged/compose.yaml" config --quiet ||
+  die "the new compose.yaml is not valid; nothing was changed"
+
+# The live configuration is kept as stack.previous until the new one is healthy.
+switch_config() { # switch_config <from> <to-previous>
+  rm -rf "$STACK_DIR.previous"
+  if [[ -f $STACK_DIR/compose.yaml ]]; then
+    mkdir -p "$STACK_DIR.previous"
+    cp -a "$STACK_DIR/." "$STACK_DIR.previous/"
+  fi
+  find "$STACK_DIR" -mindepth 1 -maxdepth 1 ! -name .deploy.lock -exec rm -rf {} +
+  cp -a "$1/." "$STACK_DIR/"
+  rm -rf "$1"
+}
+
+log "Starting $short (was ${previous_tag:0:12})"
+switch_config "$staged"
+if ! compose up --detach --remove-orphans --wait --wait-timeout "$WAIT_SECONDS"; then
+  log "The new containers are not healthy"
+  compose ps --all || true
+  for service in api web nginx; do
+    printf -- '--- last log lines of %s\n' "$service"
+    compose logs --no-color --tail 30 "$service" 2>&1 || true
+  done
+  if [[ -d $STACK_DIR.previous && -n $previous_tag ]]; then
+    log "Switching back to ${previous_tag:0:12}"
+    find "$STACK_DIR" -mindepth 1 -maxdepth 1 ! -name .deploy.lock -exec rm -rf {} +
+    cp -a "$STACK_DIR.previous/." "$STACK_DIR/"
+    compose up --detach --remove-orphans --wait --wait-timeout "$WAIT_SECONDS" ||
+      note "the previous release is not healthy either"
+  fi
+  docker image rm "ihub-api:$SHA" "ihub-web:$SHA" >/dev/null 2>&1 || true
+  die "release $short did not become healthy; the previous release is running"
+fi
+rm -rf "$STACK_DIR.previous"
+note "every container is healthy"
+
+# --- 3. Clean up ------------------------------------------------------------------------------
+log "Removing old images and the build cache"
+docker image ls --format '{{.Repository}}:{{.Tag}}' |
+  awk -v keep="$SHA" -F: '($1 == "ihub-api" || $1 == "ihub-web") && $2 != keep' |
+  xargs -r docker image rm >/dev/null
+docker image prune --force --filter "label=org.opencontainers.image.source=$SOURCE_URL" >/dev/null
+forget_build
 log "Live: $short"

@@ -1,25 +1,32 @@
 # Deploying to the virtual machine
 
-How iHub is hosted on an Ubuntu virtual machine instead of Google Cloud Run. The reasons and the design are in [ADR-023](decisions/ADR-023-hosting-on-a-virtual-machine.md). Merges to `main` deploy to the VM only, once CI has passed; Cloud Run ([DEPLOYMENT.md](DEPLOYMENT.md)) is deployed only by hand until the team retires it.
+How iHub runs on an Ubuntu virtual machine, in Docker containers, with PostgreSQL. The reasons and the design are in [ADR-024](decisions/ADR-024-containers-and-postgresql-on-the-vm.md), which replaces the native services of [ADR-023](decisions/ADR-023-hosting-on-a-virtual-machine.md). Merges to `main` deploy to the VM only, once CI has passed; Cloud Run ([DEPLOYMENT.md](DEPLOYMENT.md)) is deployed only by hand until the team retires it.
 
 ```
-browser ──► Nginx :80/:443 ──► ihub-web (Next.js, 127.0.0.1:3000) ──► ihub-api (FastAPI, 127.0.0.1:8000)
-                                                                          └── /var/lib/ihub (mart, accounts, reporting)
-merge to main ──► CI passes ──► Deploy to VM (GitHub) ──ssh──► deploy.sh: build beside the live release ──► switch ──► health check
-Monday 02:00 UTC  Pipeline publishes data-YYYY-MM-DD ──► Monday 05:00 UTC  ihub-data.timer checks and swaps it in
-Every night 01:30 UTC  ihub-backup.timer copies accounts, saved charts and reporting
+browser ──► nginx :80 ──► web (Next.js :8080) ──► api (FastAPI :8000) ──► postgres (accounts, dashboards, reporting, marts)
+                                                        └── /var/lib/ihub/data/ihub.duckdb (read-only)
+DBeaver ──ssh tunnel──► 127.0.0.1:5432 (postgres, read-only login ihub_reader)
+
+merge to main ──► CI passes ──► Deploy to VM ──ssh: commit + source .tar.gz──► ihub-deploy on the VM:
+    unpack to a private temp folder ──► build ihub-api:<commit>, ihub-web:<commit> ──► compose up --wait
+    ──► healthy? keep : start the previous release again ──► delete the source, the build cache, old images
+Monday 05:00 UTC  ihub-data.timer: newest data release, checked, swapped in, loaded into PostgreSQL
+Every day 01:30 UTC  ihub-backup.timer: pg_dump of the whole database, checked, 14 days kept
 ```
 
-| Path on the server | What it holds |
+No source code stays on the server: only Docker images, containers, the settings, the data and the backups.
+
+| On the server | What it holds |
 |---|---|
-| `/opt/ihub/current` | link to the live release |
-| `/opt/ihub/releases/<commit>` | one built release per commit (the three newest are kept) |
-| `/opt/ihub/repo.git` | bare clone that deploys fetch from |
-| `/var/lib/ihub` | `ihub.duckdb` and the `auth`, `workspace` and `reporting` SQLite files; `private/` for private files |
-| `/var/backups/ihub` | nightly backups (14 days) |
-| `/etc/ihub/api.env`, `web.env` | settings (root-owned, readable by the `ihub` group only) |
+| `/opt/ihub/stack` | the live `compose.yaml`, Nginx and PostgreSQL configuration, and `.env` naming the live commit |
+| `/usr/local/sbin/ihub-deploy` | the deploy command (the only thing GitHub's key may run) |
+| Docker volume `ihub_pgdata` | PostgreSQL's data |
+| `/var/lib/ihub/data` | `ihub.duckdb` (and `.previous`, `.release`) |
+| `/var/lib/ihub/private` | private files (staff roster, student extracts); mode 700 |
+| `/var/backups/ihub` | daily database dumps (root only) |
+| `/etc/ihub/api.env`, `web.env`, `postgres.env` | settings and secrets (root-owned, readable by the `ihub` group only) |
 
-Requirements: Ubuntu 22.04 or 24.04, 2 vCPUs, 4 GB of memory (the installer adds swap below that, since the web build needs about 2 GB), 20 GB of disk.
+Requirements: Ubuntu 22.04 or 24.04, 2 vCPUs, 4 GB of memory (the installer adds swap below that; the web build needs about 2 GB), 20 GB of disk.
 
 ## 1. Sign in to the server with a key
 
@@ -28,19 +35,13 @@ Never share a server password in a chat, an issue or a commit; if one was shared
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/ihub_vm                     # set a passphrase
 ssh-copy-id -i ~/.ssh/ihub_vm.pub -p <ssh port> <admin user>@<server IP>
-ssh-add ~/.ssh/ihub_vm                                      # type the passphrase once per session
+ssh-add ~/.ssh/ihub_vm
 ssh -p <ssh port> <admin user>@<server IP>
 ```
 
 ## 2. Install (once; safe to repeat)
 
-Make a key that GitHub will use to deploy (on your computer; no passphrase, it will live in a GitHub secret):
-
-```bash
-ssh-keygen -t ed25519 -N "" -C github-deploy -f ihub_deploy
-```
-
-On the server:
+Make the key GitHub will deploy with (on your computer; no passphrase, it will live in a GitHub secret): `ssh-keygen -t ed25519 -N "" -C github-deploy -f ihub_deploy`. On the server:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/DataLab-UNZA/ihub-data-analytics-platform/main/deploy/vm/install.sh
@@ -50,75 +51,94 @@ sudo bash install.sh \
   --deploy-key "ssh-ed25519 AAAA... github-deploy"   # the one line in ihub_deploy.pub
 ```
 
-`--deploy-key` can be left out and given in a later run.
+It installs Docker Engine and Compose from Docker's signed repository; creates the `ihub` user (allowed to use Docker, no password) and the folders above; writes `/etc/ihub/*.env`, generating the PostgreSQL passwords and the sign-in secret on the server and keeping any value already there; installs the deploy command, the deploy key (forced to run it, nothing else), the data and backup timers and the firewall (the SSH port sshd uses, rate-limited, plus 80 and 443); deploys `main` (or `--ref <commit or branch>`); and loads the newest data release.
 
-It installs Git, Node.js 24, uv 0.13.7 (with Python 3.12), Nginx and the tools the scripts use; adds swap if needed; turns on automatic security updates; creates the `ihub` user and the folders above; writes `/etc/ihub/*.env` (generating the sign-in secret on the server); installs the services, timers and Nginx site; opens the firewall for the SSH port sshd really uses (rate-limited) plus 80 and 443; and runs the first deploy, which also downloads the newest data release (about 120 MB, resumed if interrupted). `--ref <commit or branch>` deploys something other than `main`.
+**Moving from the native install (ADR-023).** The same command does it: it stops and removes the `ihub-api`, `ihub-web`, data and backup services and the server's own Nginx, deletes the releases, the Git clone and uv, moves `ihub.duckdb` to `/var/lib/ihub/data`, and keeps the old SQLite stores in `/var/lib/ihub/native` (root only). The existing `api.env` (SMTP, admins) is kept. Accounts start afresh in PostgreSQL: people sign in again, and `--admins` addresses become admins again.
 
 ## 3. Settings
 
 ```bash
 sudo nano /etc/ihub/api.env
-sudo systemctl restart ihub-api.service ihub-web.service
+cd /opt/ihub/stack && sudo -u ihub docker compose up -d --force-recreate api web
 ```
 
-Fill in the SMTP settings (the mailbox that sends sign-in codes). Keep `IHUB_REQUIRE_SIGN_IN` and `IHUB_REPORTING_ENABLED` the same in `api.env` and `web.env`. Then open `http://<server IP>/` and sign in with an emailed code; the addresses given to `--admins` become admins on first sign-in.
+Fill in the SMTP settings (the mailbox that sends sign-in codes). Keep `IHUB_REQUIRE_SIGN_IN` and `IHUB_REPORTING_ENABLED` the same in `api.env` and `web.env`. `IHUB_DATABASE_URL` is written by the installer; leave it as it is.
 
-## 4. HTTPS and Google sign-in (needs a domain)
+## 4. Browsing the data with DBeaver
 
-Sign-in cookies are marked Secure only over HTTPS, so move to HTTPS before real use.
+PostgreSQL listens on the server's own `127.0.0.1:5432` only; reach it through SSH. In DBeaver, **New connection → PostgreSQL**:
 
-1. Point a DNS `A` record at the server's public IP.
-2. In `/etc/nginx/sites-available/ihub.conf`, replace `server_name _;` with the name; `sudo nginx -t && sudo systemctl reload nginx`.
-3. `sudo apt-get install -y certbot python3-certbot-nginx && sudo certbot --nginx --redirect --hsts -d <domain>`
-4. In `api.env`, set `IHUB_PUBLIC_URL=https://<domain>` and the Google client ID and secret; restart both services.
-5. In the Google console, add `https://<domain>/auth/google/callback` as an authorised redirect URI.
+- **Main:** host `127.0.0.1`, port `5432`, database `ihub`, user `ihub_reader`, password = `IHUB_READER_PASSWORD` from `sudo cat /etc/ihub/postgres.env` (read it on the server; never paste it in chats or issues).
+- **SSH tab:** use SSH tunnel; host = the server IP, port = the SSH port, user = your admin user, authentication = public key (`~/.ssh/ihub_vm`).
+
+`ihub_reader` can read everything and change nothing (`pg_read_all_data`, read-only transactions). What is there:
+
+| Schema | Contents |
+|---|---|
+| `marts` | the research star schema (`fact_publication`, `fact_authorship`, `dim_*`, `bridge_*`), loaded from the week's data release; the release is the schema's comment |
+| `meta` | pipeline run information from the same release |
+| `auth` | users, roles, sign-in audit log (personal data: handle with care) |
+| `workspace` | saved charts and dashboards |
+| `reporting` | quarterly reporting entries, assignments and the append-only audit log |
+
+Without DBeaver: `ssh -p <port> -L 5432:127.0.0.1:5432 <admin>@<server IP>`, then connect any client to `localhost:5432`.
 
 ## 5. Deploys from GitHub
 
-`Deploy to VM` (`.github/workflows/deploy-vm.yml`) deploys every merge to `main` as soon as CI has passed on it (a red CI deploys nothing), or any commit by hand (Actions → Deploy to VM → Run workflow; an older commit rolls back). It skips itself until `VM_HOST` is set. In GitHub → repository → **Settings → Secrets and variables → Actions**:
+`Deploy to VM` (`.github/workflows/deploy-vm.yml`) deploys every merge to `main` once CI has passed on it (a red CI deploys nothing), or any commit by hand (Actions → Deploy to VM → Run workflow; an older commit rolls back). It skips itself until `VM_HOST` is set. Settings, in GitHub → **Settings → Secrets and variables → Actions**:
 
 - variables: `VM_HOST` = the server IP (or domain), `VM_SSH_PORT` = the SSH port, optionally `VM_PUBLIC_URL`;
 - secrets: `VM_SSH_KEY` = the contents of `ihub_deploy` (the private key), `VM_SSH_KNOWN_HOSTS` = the output of `ssh-keyscan -p <ssh port> <server IP>`.
 
-Then create the `production-vm` environment (**Settings → Environments**) with required reviewers, as for Cloud Run, and delete `ihub_deploy` from your computer. The deploy key can only start a deploy: its `authorized_keys` entry forces `deploy/vm/ssh-deploy.sh` and allows no shell, forwarding or terminal.
+Then delete `ihub_deploy` from your computer.
 
-## How a deploy works
+### How a deploy works
 
-`deploy.sh <commit>` (run by GitHub, or by hand as `ihub`):
-
-1. fetches the repository and resolves the commit;
-2. builds it in `/opt/ihub/releases/<commit>` with the locked packages (`uv sync --frozen`, `npm ci`, `next build`), while the live release keeps serving; a release built before is reused;
-3. switches `/opt/ihub/current` to it in one step and restarts both services;
-4. waits up to two minutes for `/healthz`; if it does not answer, switches back to the previous release and fails;
-5. removes releases beyond the three newest (never the live one or the one before it).
+1. The runner checks out the commit and sends `git archive <commit> | gzip` over SSH, with the commit as the SSH command. The deploy key's `authorized_keys` entry forces `/usr/local/sbin/ihub-deploy` and sets `restrict` (no shell, forwarding or terminal).
+2. `ihub-deploy` checks the commit name, unpacks the source into a private temporary folder and runs that commit's `deploy/vm/deploy.sh`. The folder is deleted when it ends, whether the deploy worked or not.
+3. `deploy.sh` builds `ihub-api:<commit>` and `ihub-web:<commit>` with iHub's own BuildKit builder, while the live containers keep serving.
+4. It installs the new `compose.yaml` and configuration (keeping the live one aside), runs `docker compose up --wait`, and waits up to `IHUB_HEALTH_TIMEOUT` seconds (300) for every container's health check.
+5. Healthy: it deletes every other `ihub-*` image and empties the build cache. Not healthy: it prints the containers' last log lines, starts the previous release again, deletes the new images, and fails, so the GitHub run is red.
 
 ## Everyday commands
 
+Run from `/opt/ihub/stack` as `sudo -u ihub docker compose ...` (shown as `dc`):
+
 | Task | Command |
 |---|---|
-| Deploy the newest `main` | `sudo -u ihub /opt/ihub/current/deploy/vm/deploy.sh` |
-| Roll back to a commit | `sudo -u ihub /opt/ihub/current/deploy/vm/deploy.sh <commit>` |
-| Which commit is live | `cat /opt/ihub/current/REVISION` |
-| Refresh the data now | `sudo systemctl start ihub-data.service` |
+| What is running, and healthy | `dc ps` |
+| Which commit is live | `grep IHUB_TAG /opt/ihub/stack/.env` |
+| Logs | `dc logs -f --tail 100 api web nginx` |
+| Restart one service | `dc restart api` |
+| Stop / start everything | `dc stop` · `dc up -d --wait` |
+| Refresh the data now | `sudo systemctl start ihub-data.service` (log: `journalctl -u ihub-data`) |
 | Back up now | `sudo systemctl start ihub-backup.service` |
-| Status | `systemctl status ihub-api ihub-web` · `systemctl list-timers 'ihub-*'` |
-| Logs | `sudo journalctl -u ihub-api -u ihub-web -f` |
-| Health | `curl -s http://127.0.0.1:3000/healthz` |
+| Timers | `systemctl list-timers 'ihub-*'` |
+| Images on the server | `docker image ls` |
+| Roll back | Actions → Deploy to VM → Run workflow with the older commit |
+
+A damaged image is replaced by deploying again (Run workflow, same commit): the images are rebuilt from the source. Base images (`postgres`, `nginx`, `python`, `node`) are pulled fresh at each build, so a deploy also picks up their security patches.
 
 ## Backups and restore
 
-The server is the only copy of accounts, saved charts and quarterly submissions. `ihub-backup.timer` copies them every night to `/var/backups/ihub/<time>/` and keeps 14 days (`IHUB_BACKUP_DAYS`). Also copy that folder off the server regularly, for example `rsync -a -e "ssh -p <port>" <admin>@<server>:/var/backups/ihub/ ./ihub-backups/` (an administrator needs read access to it).
+The database is the only copy of accounts, saved charts and quarterly submissions. `ihub-backup.timer` writes `/var/backups/ihub/ihub-<time>.dump` every day (checked with `pg_restore --list` before it is kept) and deletes dumps older than `IHUB_BACKUP_DAYS` (14). Copy them off the server regularly as well.
 
-To restore one store:
+To restore a dump (replaces the current data):
 
 ```bash
-sudo systemctl stop ihub-api.service
-sudo -u ihub cp /var/backups/ihub/<time>/auth.sqlite /var/lib/ihub/auth.sqlite
-sudo systemctl start ihub-api.service
+cd /opt/ihub/stack
+sudo -u ihub docker compose stop api web
+sudo cat /var/backups/ihub/ihub-<time>.dump |
+  sudo -u ihub docker compose exec -T postgres sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+sudo -u ihub docker compose start api web
 ```
 
-`ihub.duckdb` needs no backup: it is downloaded again from the data releases, and the previous one is kept as `ihub.duckdb.previous`.
+`ihub.duckdb` and the `marts` schema need no backup: they come from the data releases.
+
+## HTTPS and Google sign-in
+
+Sign-in cookies are marked Secure only over HTTPS, and Google sign-in needs it, so move to HTTPS before real use. It needs a domain name pointing at the server, and a certificate mounted into the `nginx` container with a `listen 443 ssl` server in `deploy/vm/nginx/ihub.conf`; this is a follow-up change. Until then, sign-in by emailed code works over HTTP.
 
 ## Private files
 
-The staff roster (`/var/lib/ihub/private/staff_roster.csv`) and student extracts (`/var/lib/ihub/private/students/*.xlsx`) work on this server, but copy them only after UNZA confirms their use under the Data Protection Act, 2021 ([ADR-009](decisions/ADR-009-user-store-and-staff-data.md), [ADR-022](decisions/ADR-022-student-records-dashboard.md)): `scp` to your home folder, then `sudo install -o ihub -g ihub -m 600 <file> /var/lib/ihub/private/...` and restart the API.
+The staff roster (`/var/lib/ihub/private/staff_roster.csv`) and student extracts (`/var/lib/ihub/private/students/*.xlsx`) work on this server, but copy them only after UNZA confirms their use under the Data Protection Act, 2021 ([ADR-009](decisions/ADR-009-user-store-and-staff-data.md), [ADR-022](decisions/ADR-022-student-records-dashboard.md)): `scp` to your home folder, then `sudo install -o 10001 -g 10001 -m 600 <file> /var/lib/ihub/private/...` and restart the API.

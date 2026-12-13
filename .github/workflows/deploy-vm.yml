@@ -1,13 +1,14 @@
-# Deploy to the VM (ADR-023), the only automatic deploy: every push to main is deployed once
-# CI has passed on it. Signs in over SSH with a deploy key that can only start a deploy;
-# deploy/vm/deploy.sh on the server builds the commit beside the live release, switches over
-# and switches back if it is not healthy. Nothing is built or stored in GitHub. Every run
-# skips itself until VM_HOST is set.
+# Deploy to the VM (ADR-024), the only automatic deploy: every push to main is deployed once
+# CI has passed on it. The runner checks out the commit and streams its source over SSH to
+# the server's deploy command (the only thing the deploy key may run), which builds the
+# images on the server, starts the containers, switches back if they are not healthy, and
+# deletes the source and the build cache: only images and containers stay on the server.
+# Every run skips itself until VM_HOST is set.
 #
 # Settings (repository → Settings → Secrets and variables → Actions):
 #   variables: VM_HOST (server IP or domain), VM_SSH_PORT (e.g. 4422), VM_PUBLIC_URL (optional)
 #   secrets:   VM_SSH_KEY (the deploy key's private half; its public half was given to
-#              install.sh --deploy-key, which lets it run a deploy and nothing else)
+#              install.sh --deploy-key)
 #              VM_SSH_KNOWN_HOSTS (output of: ssh-keyscan -p <port> <host>)
 name: Deploy to VM
 
@@ -73,6 +74,13 @@ jobs:
             echo "Skipped \`$REF\`: main has moved on to \`$tip\`, which deploys itself once its CI passes." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Check out the commit
+        if: steps.newest.outputs.deploy != 'false'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+
       - name: Set up the SSH key
         if: steps.newest.outputs.deploy != 'false'
         env:
@@ -90,10 +98,19 @@ jobs:
           HOST: ${{ vars.VM_HOST }}
           PORT: ${{ vars.VM_SSH_PORT || '22' }}
         run: |
-          # The key's forced command runs the deploy; the only thing sent is the commit.
-          ssh -i ~/.ssh/id_vm -p "$PORT" -o StrictHostKeyChecking=yes -o BatchMode=yes \
-            -o ServerAliveInterval=30 "ihub@$HOST" "$REF"
-          echo "Deployed \`$REF\` to the VM." >> "$GITHUB_STEP_SUMMARY"
+          sha="$(git rev-parse HEAD)"
+          # The commit's source goes in as a .tar.gz; the key's forced command (ihub-deploy)
+          # reads the commit name, builds, starts and cleans up. Nothing else can run.
+          git archive --format=tar --prefix=src/ "$sha" | gzip -9 |
+            ssh -i ~/.ssh/id_vm -p "$PORT" -o StrictHostKeyChecking=yes -o BatchMode=yes \
+              -o ServerAliveInterval=30 "ihub@$HOST" "$sha"
+          echo "Deployed \`$sha\` to the VM." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the site answers
+        if: steps.newest.outputs.deploy != 'false'
+        env:
+          URL: ${{ vars.VM_PUBLIC_URL || format('http://{0}', vars.VM_HOST) }}
+        run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "$URL/healthz"
 
       - name: Remove the key
         if: always()

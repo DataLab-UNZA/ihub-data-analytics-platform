@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# The deploy entry point on the VM (ADR-024), installed by install.sh as
+# /usr/local/sbin/ihub-deploy. GitHub's deploy key may run this and nothing else (its
+# authorized_keys entry forces it), sending the commit to deploy as the SSH command and that
+# commit's source as a .tar.gz on standard input:
+#
+#   git archive --prefix=src/ <commit> | gzip | ssh ihub@<server> <commit>
+#
+# The source is unpacked into a private temporary folder, its own deploy/vm/deploy.sh builds
+# and starts the containers, and the folder is deleted whatever happens: no source code
+# stays on the server.
+set -euo pipefail
+
+readonly MAX_BUNDLE=200M
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+sha=${1:-${SSH_ORIGINAL_COMMAND:-}}
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || die "name the full 40-character commit to deploy"
+[[ $(id -un) == "${IHUB_USER:-ihub}" ]] || die "run this as the ${IHUB_USER:-ihub} user"
+[[ ! -t 0 ]] || die "send the commit's source as a .tar.gz on standard input"
+
+# The folder is private (mode 700); the files inside keep ordinary modes, because the
+# images copy them as they are and the containers' users must be able to read them.
+umask 022
+src=$(mktemp -d "${TMPDIR:-/var/tmp}/ihub-src.XXXXXXXX")
+trap 'rm -rf "$src"' EXIT
+head -c "$MAX_BUNDLE" | tar -xz -C "$src" --strip-components=1 --no-same-owner ||
+  die "the source bundle could not be unpacked"
+[[ -f $src/deploy/vm/deploy.sh ]] || die "the bundle has no deploy/vm/deploy.sh"
+bash "$src/deploy/vm/deploy.sh" "$sha" "$src"

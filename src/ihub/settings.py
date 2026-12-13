@@ -42,9 +42,13 @@ class Settings(BaseSettings):
     ihub_public_url: str | None = None
     ihub_allowed_email_domain: str = "unza.ac.zm"
     ihub_bootstrap_admins: str = ""
+    # PostgreSQL for the app's own data (accounts, saved charts, reporting) and the loaded
+    # research mart (ADR-024), e.g. postgresql://ihub:<password>@postgres:5432/ihub.
+    # Empty: each store is a local SQLite file below (development and tests).
+    ihub_database_url: SecretStr | None = None
     ihub_auth_db_path: Path = Path("data/auth.sqlite")
-    # Explicitly allow the non-durable SQLite store in a production container.
-    # It is for demonstrations only: Cloud Run can erase it at any restart.
+    # Explicitly allow the SQLite account store in production when IHUB_DATABASE_URL is not
+    # set. It is for demonstrations only: Cloud Run can erase it at any restart.
     ihub_allow_ephemeral_auth: bool = False
     # Saved charts and dashboards (ihub.workspace)
     ihub_workspace_db_path: Path = Path("data/workspace.sqlite")

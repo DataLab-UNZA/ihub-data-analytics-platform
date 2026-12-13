@@ -3,8 +3,9 @@
 - ``IHUB_ALLOWED_EMAIL_DOMAIN=*`` accepts any verified email address.
 - ``IHUB_ENV`` defaults to production. Only ``development`` allows a temporary secret
   (sign-ins end when the API restarts) and the console email sender.
-- Accounts live in a local SQLite file inside the app (ADR-018). Cloud Run's disk is
-  temporary, so production needs ``IHUB_ALLOW_EPHEMERAL_AUTH=true`` to accept that.
+- Accounts live in PostgreSQL when ``IHUB_DATABASE_URL`` is set (ADR-024). Otherwise they
+  live in a local SQLite file inside the app (ADR-018); Cloud Run's disk is temporary, so
+  production then needs ``IHUB_ALLOW_EPHEMERAL_AUTH=true`` to accept that.
 - A sign-in method is offered only when it is configured: Google needs the client ID,
   client secret and public URL; email codes need a mail transport (ihub.mail).
 """
@@ -26,10 +27,10 @@ from ihub.auth.email_codes import EmailCodeService, EmailSender, MailCodeSender
 from ihub.auth.errors import AuthNotConfiguredError
 from ihub.auth.google import GoogleOAuthClient
 from ihub.auth.service import AuthService
-from ihub.auth.sqlite_store import SqliteAuthStore
 from ihub.auth.tokens import TokenService
 from ihub.mail.registry import MailNotConfiguredError, transport_from_settings
 from ihub.settings import Settings
+from ihub.storage import auth_store, is_durable
 
 logger = logging.getLogger(__name__)
 
@@ -84,10 +85,11 @@ def build_auth_service(settings: Settings, *, clock: Clock = utc_now) -> AuthSer
     secret = _secret(settings, development)
     if settings.ihub_allowed_email_domain.strip() == ANY_DOMAIN:
         logger.warning("IHUB_ALLOWED_EMAIL_DOMAIN=*: any verified email address can sign in.")
-    if not development and not settings.ihub_allow_ephemeral_auth:
+    if not development and not is_durable(settings) and not settings.ihub_allow_ephemeral_auth:
         raise AuthNotConfiguredError(
-            "Sign-in is not available: set IHUB_ALLOW_EPHEMERAL_AUTH=true to keep accounts in "
-            "the app's local SQLite file (erased when Cloud Run replaces the instance)."
+            "Sign-in is not available: set IHUB_DATABASE_URL to keep accounts in PostgreSQL, "
+            "or IHUB_ALLOW_EPHEMERAL_AUTH=true to keep them in the app's local SQLite file "
+            "(erased when Cloud Run replaces the instance)."
         )
     config = AuthConfig(
         secret=secret,
@@ -96,7 +98,7 @@ def build_auth_service(settings: Settings, *, clock: Clock = utc_now) -> AuthSer
         public_url=settings.ihub_public_url,
         bootstrap_admins=parse_email_list(settings.ihub_bootstrap_admins),
     )
-    store = SqliteAuthStore(settings.ihub_auth_db_path)
+    store = auth_store(settings)
     return AuthService(
         config,
         store,

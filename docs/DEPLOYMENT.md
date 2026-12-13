@@ -1,6 +1,6 @@
 # Deployment
 
-> **The app now runs on a VM ([DEPLOYMENT_VM.md](DEPLOYMENT_VM.md), ADR-023).** Cloud Run, below, is deployed only by hand.
+> **The app now runs on a VM ([DEPLOYMENT_VM.md](DEPLOYMENT_VM.md), ADR-024).** Cloud Run, below, is deployed only by hand.
 
 The web app runs on **Google Cloud Run** in the project `ihub-data-analytics-platform` (region `africa-south1`, Johannesburg), owned by `lighton.phiri@unza.ac.zm`. Deployment is automatic: **merge to `main`, a member of `ihub-deployers` approves, and the app is live a few minutes later.** Merges that change only documentation, tests or the context pack (see the `paths-ignore` list in `deploy.yml`) do not start a deploy. Nobody needs Google Cloud access. The reasons for this design are in [ADR-002](decisions/ADR-002-hosting.md).
 
@@ -18,7 +18,7 @@ Monday 02:00 UTC ──► Pipeline workflow ──► connectors + dbt ──�
 |---|---|---|
 | `CI` (`ci.yml`) | every PR and push to `main` | ruff and pytest, plus `npm run lint` and `npm run build` for `web/`; must pass before a PR can merge |
 | `Deploy` (`deploy.yml`) | by hand; called by Pipeline when `CLOUD_RUN_ENABLED` is `true` | downloads the newest `data-*` release, builds the `api` image (`Dockerfile.api`, data built in) and the `web` image (`web/Dockerfile`), pushes both to Artifact Registry, applies `deploy/service.yaml` to `ihub-app`, checks `/healthz` and `/overview`, and writes the URL to the run summary |
-| `Deploy to VM` (`deploy-vm.yml`) | push to `main` once CI passes; by hand | runs `deploy/vm/deploy.sh` on the VM |
+| `Deploy to VM` (`deploy-vm.yml`) | push to `main` once CI passes; by hand | streams the commit to the VM, which builds and starts its containers |
 | `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release (no deploy) |
 | `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (04:00 in Lusaka); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as `data-YYYY-MM-DD` (keeps the 5 newest), then redeploys the live commit with that data |
 

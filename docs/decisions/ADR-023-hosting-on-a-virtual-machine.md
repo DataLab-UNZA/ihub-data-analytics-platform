@@ -1,6 +1,6 @@
 # ADR-023: Hosting on a virtual machine
 
-- **Status:** Proposed
+- **Status:** Proposed; decisions 1 to 4, 6 and 7 superseded by [ADR-024](ADR-024-containers-and-postgresql-on-the-vm.md)
 - **Date:** December 12, 2026
 - **Decided by:** (author to add), for review by Lighton Phiri
 

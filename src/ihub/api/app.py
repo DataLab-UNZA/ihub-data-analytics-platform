@@ -28,10 +28,10 @@ from ihub.reporting.factory import build_reporting_service
 from ihub.reporting.service import DuplicateActivityError, ReportingService
 from ihub.settings import get_settings
 from ihub.staff.sources import RosterProvider, choose_roster
+from ihub.storage import workspace_store
 from ihub.students.source import StudentRecordsProvider, folder_from_settings
 from ihub.workspace.api import WorkspaceProvider, build_workspace_router
 from ihub.workspace.service import WorkspaceService
-from ihub.workspace.sqlite_store import SqliteWorkspaceStore
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +67,7 @@ class LazyWorkspaceService:
         if self._service is None:
             with self._lock:
                 if self._service is None:
-                    path = get_settings().ihub_workspace_db_path
-                    self._service = WorkspaceService(SqliteWorkspaceStore(path))
+                    self._service = WorkspaceService(workspace_store(get_settings()))
         return self._service
 
 
