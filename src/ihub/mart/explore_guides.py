@@ -483,7 +483,6 @@ GUIDES: tuple[Guide, ...] = (
 )
 
 GUIDES_BY_ID = {guide.id: guide for guide in GUIDES}
-THEMES_BY_KEY = {theme.key: theme for theme in THEMES}
 
 #: The simple filters a guide can offer: filter name -> the dataset column it applies to.
 SIMPLE_FILTERS = {"type": "publication_type", "school": "school"}

@@ -69,10 +69,6 @@ class StaffMember:
     title: str = ""  # "Dr", "Prof", ... as written in the roster (empty when blank)
     display_name: str = ""  # "Chanda Banda": given names then surname, in capitals and lower case
 
-    @property
-    def has_name(self) -> bool:
-        return bool(self.words)
-
 
 @dataclass(frozen=True)
 class Roster:
