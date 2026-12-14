@@ -1,4 +1,7 @@
-name: CI
+name: Check every change
+
+# Runs on every pull request and every push to main. A pull request can merge only when all
+# three jobs pass; on main, passing starts "Put the new version live on the server".
 
 on:
   pull_request:
@@ -10,7 +13,7 @@ permissions:
 
 jobs:
   lint-and-test:
-    name: lint-and-test
+    name: Check and test the Python code
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -24,29 +27,30 @@ jobs:
           --health-cmd "pg_isready -U ihub" --health-interval 5s --health-timeout 5s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the code
+        uses: actions/checkout@v4
 
-      - name: Install uv
+      - name: Install the Python tools (uv)
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
 
-      - name: Set up Python
+      - name: Install Python 3.12
         run: uv python install 3.12
 
-      - name: Install dependencies
+      - name: Install the Python packages
         run: uv sync --group dev
 
-      - name: Lint (ruff)
+      - name: Check the code style (ruff)
         run: |
           uv run ruff check .
           uv run ruff format --check .
 
-      - name: Test (pytest)
+      - name: Run the tests (pytest)
         run: uv run pytest
 
       # The app's stores again, on PostgreSQL (ADR-024), plus the PostgreSQL-only tests.
-      - name: Test the PostgreSQL stores (pytest)
+      - name: Run the tests again on the PostgreSQL database (pytest)
         env:
           IHUB_TEST_STORE: postgres
           IHUB_TEST_DATABASE_URL: postgresql://ihub:ihub-test@127.0.0.1:5432/ihub
@@ -58,54 +62,56 @@ jobs:
           tests/test_postgres_stores.py tests/test_warehouse.py
 
   web:
-    name: web
+    name: Check and build the website
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the code
+        uses: actions/checkout@v4
 
-      - name: Set up Node
+      - name: Install Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Install dependencies
+      - name: Install the website's packages (npm)
         run: npm ci
 
-      - name: Lint (eslint)
+      - name: Check the website's code style (eslint)
         run: npm run lint
 
-      - name: Build (next build)
+      - name: Build the website (next build)
         run: npm run build
 
   deploy-scripts:
-    name: deploy-scripts
+    name: Test the server set-up scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the code
+        uses: actions/checkout@v4
 
-      - name: Check the VM scripts (shellcheck)
+      - name: Check the server scripts for mistakes (shellcheck)
         run: >-
           shellcheck deploy/vm/*.sh deploy/vm/ihub-deploy deploy/vm/postgres/initdb/*.sh
           tests/vm/*.sh
 
-      - name: Check the Compose file
+      - name: Check the container set-up file (Docker Compose)
         run: |
           mkdir -p /tmp/conf && touch /tmp/conf/{api,web,postgres}.env
           IHUB_TAG=check IHUB_CONF_DIR=/tmp/conf IHUB_DATA_DIR=/tmp IHUB_BACKUP_DIR=/tmp \
             docker compose -f deploy/vm/compose.yaml --profile jobs config --quiet
 
-      - name: Install uv
+      - name: Install the Python tools (uv)
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
 
       # Builds the images, deploys them as the server does, and checks health, cleanup, the
       # DBeaver login, the mart load, the backup and the rollback (tests/vm/stack_test.sh).
-      - name: Test the container deploy end to end
+      - name: Deploy to a practice server here and check everything works
         timeout-minutes: 30
         run: bash tests/vm/stack_test.sh

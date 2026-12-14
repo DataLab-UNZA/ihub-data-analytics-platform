@@ -10,7 +10,7 @@
 #   --public-url <url>          IHUB_PUBLIC_URL, written to /etc/ihub/api.env if empty there
 #   --admins <emails>           IHUB_BOOTSTRAP_ADMINS, likewise (comma-separated)
 #   --deploy-key "<ssh public key>"
-#                               lets GitHub (Deploy to VM, and the Pipeline's data refresh)
+#                               lets GitHub (new versions, and the weekly data refresh)
 #                               sign in as ihub; the key can run /usr/local/sbin/ihub-deploy
 #                               and nothing else
 #

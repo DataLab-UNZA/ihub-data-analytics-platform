@@ -1,4 +1,4 @@
-name: Context pack
+name: Update the project summary for Claude chats
 
 # Rebuilds the context pack for Claude chats after every merge to main and
 # publishes it on the "context-pack" release, which always has the same links:
@@ -24,12 +24,13 @@ permissions:
 
 jobs:
   build:
-    name: build
+    name: Make and publish the summary
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the code
+        uses: actions/checkout@v4
 
-      - name: Build the pack
+      - name: Make the summary (context pack)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -37,7 +38,7 @@ jobs:
           python3 scripts/make_context_pack.py --issues issues.json \
             --out dist/context-pack.md --zip dist/ihub-context-pack.zip
 
-      - name: Publish on the context-pack release
+      - name: Publish it on the context-pack release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

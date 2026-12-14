@@ -86,8 +86,8 @@ Follow the workflow in Part 2 from start to finish: branch, work with Claude (Pr
 
 After your pull request is merged:
 
-1. GitHub → **Actions**. First **CI** runs on `main`; when it is green, **Deploy to VM** starts by itself.
-2. Open the **Deploy to VM** run and wait for it to turn green (about 10 minutes: the server builds the app).
+1. GitHub → **Actions**. First **Check every change** runs on `main`; when it is green, **Put the new version live on the server** starts by itself.
+2. Open the **Put the new version live on the server** run and wait for it to turn green (about 10 minutes: the server builds the app).
 3. Open http://102.210.96.160 and check your change.
 
 **Done when:** the run is green and your change is on the live app.
@@ -126,8 +126,8 @@ issue ──► branch ──► code with Claude ──► checks pass ──�
    git push -u origin feature/openalex-connector
    ```
 6. **Open a pull request**: GitHub shows a **Compare & pull request** button after you push. Fill in the template (Part 3). Write `Closes #12` (your issue number) so the issue closes when it merges.
-7. **Review**: ask one teammate to review it (**Reviewers** on the right). Every pull request requires at least one approving teammate before it is merged. The `main` branch should enforce one approving review and the `lint-and-test` check; if GitHub still permits a merge without approval, stop and ask an organisation owner to correct the branch-protection settings. You review teammates' pull requests the same way (Prompt 6 helps).
-8. **CI**: the `lint-and-test` check must be green. A red check blocks the merge; fix it on the same branch and push again.
+7. **Review**: ask one teammate to review it (**Reviewers** on the right). Every pull request requires at least one approving teammate before it is merged. The `main` branch should enforce one approving review and the three checks of **Check every change**; if GitHub still permits a merge without approval, stop and ask an organisation owner to correct the branch-protection settings. You review teammates' pull requests the same way (Prompt 6 helps).
+8. **Checks**: the three **Check every change** checks (Python code, website, server set-up scripts) must be green. A red check blocks the merge; fix it on the same branch and push again.
 9. **Merge** with **Merge pull request**, then delete the branch when GitHub offers.
 10. **Deploy** (only if the change affects the app): see Part 5.
 
@@ -171,10 +171,10 @@ Ready-made prompts are in [`STUDENT_PROMPTS.md`](STUDENT_PROMPTS.md).
 ## Part 5: How deployment works for you
 
 - The app is live at http://102.210.96.160, on an Ubuntu server provided for the project. You never need to sign in to the server to deploy.
-- **Every merge to `main`** goes live by itself: once **CI** passes on `main`, **Deploy to VM** sends that commit to the server, which builds it and switches over. If the new version is not healthy, the server keeps the previous one and the run turns red.
+- **Every merge to `main`** goes live by itself: once **Check every change** passes on `main`, **Put the new version live on the server** sends that commit to the server, which builds it and switches over. If the new version is not healthy, the server keeps the previous one and the run turns red.
 - **Before merging, check:** CI on the pull request is green, a teammate reviewed it, and you know what it changes. After it goes live, open the app and check that it works.
-- **If a deploy breaks the app,** tell the team at once. To roll back: **Actions → Deploy to VM → Run workflow**, with the previous good commit in **ref** (see [`DEPLOYMENT.md`](DEPLOYMENT.md#everyday-commands)).
-- The data is refreshed every Monday by the **Pipeline** workflow (due at 04:00 Lusaka time; GitHub often starts it later), which then asks the server to load it. It needs no approval.
+- **If a deploy breaks the app,** tell the team at once. To roll back: **Actions → Put the new version live on the server → Run workflow**, with the previous good commit in **ref** (see [`DEPLOYMENT.md`](DEPLOYMENT.md#everyday-commands)).
+- The data is refreshed every Monday by the **Collect the research data every week** workflow (due at 04:00 Lusaka time; GitHub often starts it later), which then asks the server to load it. It needs no approval.
 
 ---
 

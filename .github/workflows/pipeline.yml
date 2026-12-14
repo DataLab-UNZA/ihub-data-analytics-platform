@@ -1,4 +1,4 @@
-name: Pipeline
+name: Collect the research data every week
 
 # Weekly data refresh (Mondays 02:00 UTC = 04:00 in Lusaka; GitHub often starts it hours
 # late), or by hand. It runs the connectors and dbt, then publishes ihub.duckdb as the
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   build-data:
-    name: build-data
+    name: Collect and build the research data
     runs-on: ubuntu-latest
     environment: pipeline
     permissions:
@@ -36,25 +36,27 @@ jobs:
       OJS_API_TOKEN: ${{ secrets.OJS_API_TOKEN }}
       UNZA_STAFF_LIST_URL: ${{ vars.UNZA_STAFF_LIST_URL }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the code
+        uses: actions/checkout@v4
 
-      - uses: astral-sh/setup-uv@v5
+      - name: Install the Python tools (uv)
+        uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
 
-      - name: Install dependencies (app + dbt)
+      - name: Install Python and the packages (app and dbt)
         run: |
           uv python install 3.12
           uv sync --group pipeline
 
-      - name: Run connectors
+      - name: Fetch records from each source (connectors)
         run: uv run python -m ihub.ingest
 
-      - name: Build marts (dbt)
+      - name: Build the tables the dashboards read (dbt)
         working-directory: transform
         run: uv run dbt build --profiles-dir .
 
-      - name: Publish data release
+      - name: Publish the data file on GitHub
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -64,7 +66,7 @@ jobs:
           else
             gh release create "$tag" data/ihub.duckdb \
               --title "Data $(date -u +'%B %-d, %Y')" \
-              --notes "DuckDB file built by the Pipeline workflow from commit ${GITHUB_SHA}. Public research metadata only." \
+              --notes "DuckDB file built by the weekly data workflow from commit ${GITHUB_SHA}. Public research metadata only." \
               --latest=false
           fi
           gh release list --limit 100 --json tagName,createdAt \
@@ -72,7 +74,7 @@ jobs:
             | while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
 
   refresh-vm:
-    name: refresh-vm
+    name: Load the new data on the server
     needs: build-data
     # Skips itself until the server's address is set (docs/DEPLOYMENT.md).
     if: vars.VM_HOST != ''
@@ -84,7 +86,7 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Set up the SSH key
+      - name: Unlock access to the server
         env:
           SSH_KEY: ${{ secrets.VM_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
@@ -94,7 +96,7 @@ jobs:
           chmod 600 ~/.ssh/id_vm
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
 
-      - name: Install the new data on the VM
+      - name: Install the new data on the server
         env:
           HOST: ${{ vars.VM_HOST }}
           PORT: ${{ vars.VM_SSH_PORT || '22' }}
@@ -105,6 +107,6 @@ jobs:
             -o ServerAliveInterval=30 "ihub@$HOST" refresh-data < /dev/null
           echo "The server installed the newest data release." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Remove the key
+      - name: Lock access to the server again
         if: always()
         run: rm -f ~/.ssh/id_vm

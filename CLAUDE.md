@@ -34,7 +34,7 @@ sources -> connectors (Python) -> raw -> staging -> intermediate -> marts -> Fas
 - **API** (`src/ihub/api/`): FastAPI routes. Routes never contain SQL; they call functions in `src/ihub/mart/`.
 - **Front end** (`web/`): Next.js, the only user interface (ADR-007). Pages call `web/src/services/*`, which call the API from the server.
 - **Auth** (`src/ihub/auth/`): Google or email-code sign-in, API-issued tokens and role-based access control (ADR-010). Protect routes with `require(Permission...)`.
-- **Pipeline:** a scheduled GitHub Action runs the connectors and `dbt build`, then publishes `ihub.duckdb` as a GitHub Release asset.
+- **Pipeline:** a scheduled GitHub Action ("Collect the research data every week") runs the connectors and `dbt build`, publishes `ihub.duckdb` as a GitHub Release asset, then asks the server to load it.
 - **Deployment:** an Ubuntu VM (ADR-024, `docs/DEPLOYMENT.md`): Docker Compose runs Nginx, web, API and PostgreSQL. Each push to `main` deploys once CI passes: the images are built on the VM, the source is then deleted, and a release that is not healthy is undone. The app's own data is in PostgreSQL (`IHUB_DATABASE_URL`; SQLite when unset), and the mart is copied there for DBeaver. Cloud Run was retired (ADR-025).
 
 ### Research mart (star schema)
@@ -54,6 +54,7 @@ sources -> connectors (Python) -> raw -> staging -> intermediate -> marts -> Fas
 - Every new connector gets a pytest test that uses recorded sample responses. Tests never call live APIs.
 - **No secrets in the repository, ever.** API keys go in `.env` locally and in the GitHub `pipeline` environment (secrets restricted to `main`) for Actions. Every variable name must be listed in `.env.example`. No data files or `.duckdb` files are committed.
 - Architecture changes get a short ADR in `docs/decisions/` (`ADR-NNN-title.md`).
+- Name GitHub workflows, jobs and steps in plain English that says what they do for the team (tool names in brackets), e.g. "Put the new version live on the server". Change only the displayed `name:`; job IDs stay short. Renaming a workflow or a CI job also means updating `workflow_run: workflows:` lists and `main`'s required checks.
 - Research metadata may be public. Future sensitive sources (students, HR, payroll) must never be published as release assets or printed in public workflow logs. They need private storage and access control, recorded in an ADR before any work starts.
 - `main` is protected: changes go through pull requests only, and CI must pass. No approving review is enforced, but every pull request should be reviewed by a teammate before it is merged (Lighton may merge his own).
 - Students work on their own with Claude's free plan through the context pack (`scripts/make_context_pack.py`, published on the `context-pack` release by `.github/workflows/context-pack.yml`). See `docs/STUDENT_GUIDE.md` and `docs/STUDENT_PROMPTS.md`.
