@@ -9,7 +9,7 @@ browser ──► nginx :80 ──► web (Next.js :8080) ──► api (FastAPI
                                                         └── /var/lib/ihub/data/ihub.duckdb (read-only)
 DBeaver ──ssh tunnel──► 127.0.0.1:5432 (postgres, read-only login ihub_reader)
 
-merge to main ──► "Check every change" passes ──► "Put the new version live on the server" ──ssh: commit + source .tar.gz──► ihub-deploy on the VM:
+merge to main ──► CI passes ──► Deploy to VM ──ssh: commit + source .tar.gz──► ihub-deploy on the VM:
     unpack to a private temp folder ──► build ihub-api:<commit>, ihub-web:<commit> ──► compose up --wait
     ──► healthy? keep : start the previous release again ──► delete the source, the build cache, old images
 Pipeline published a data release ──ssh: refresh-data──► ihub-deploy: newest release, checked, swapped in,
@@ -92,7 +92,7 @@ Without DBeaver: `ssh -p <port> -L 5432:127.0.0.1:5432 <admin>@<server IP>`, the
 
 ## 5. Deploys from GitHub
 
-**Put the new version live on the server** (`.github/workflows/deploy-vm.yml`) deploys every merge to `main` once **Check every change** has passed on it (a failed check deploys nothing), or any commit by hand (Actions → Put the new version live on the server → Run workflow; an older commit rolls back). It skips itself until `VM_HOST` is set. Settings, in GitHub → **Settings → Secrets and variables → Actions**:
+`Deploy to VM` (`.github/workflows/deploy-vm.yml`) deploys every merge to `main` once CI has passed on it (a red CI deploys nothing), or any commit by hand (Actions → Deploy to VM → Run workflow; an older commit rolls back). It skips itself until `VM_HOST` is set. Settings, in GitHub → **Settings → Secrets and variables → Actions**:
 
 - variables: `VM_HOST` = the server IP (or domain), `VM_SSH_PORT` = the SSH port, optionally `VM_PUBLIC_URL`;
 - secrets: `VM_SSH_KEY` = the contents of `ihub_deploy` (the private key), `VM_SSH_KNOWN_HOSTS` = the output of `ssh-keyscan -p <ssh port> <server IP>`.
@@ -101,21 +101,19 @@ Then delete `ihub_deploy` from your computer.
 
 ### The workflows
 
-Each workflow, job and step is named in plain English, so anyone can follow a run in the **Actions** tab. The file names are short, for people editing them.
-
-| Workflow (file) | When it runs | What it does |
+| Workflow | When it runs | What it does |
 |---|---|---|
-| **Check every change** (`ci.yml`) | every PR and push to `main` | three jobs, which must all pass before a PR can merge: **Check and test the Python code** (ruff, pytest on SQLite and PostgreSQL), **Check and build the website** (`npm run lint`, `npm test`, `npm run build`), **Test the server set-up scripts** (shellcheck, and a practice deploy with `tests/vm/stack_test.sh`) |
-| **Put the new version live on the server** (`deploy-vm.yml`) | push to `main` once the checks pass; by hand | **Send the new version to the server**, which builds and starts its containers (below) |
-| **Collect the research data every week** (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | **Collect and build the research data** (`python -m ihub.ingest`, `dbt build`, publish `ihub.duckdb` as the release `data-YYYY-MM-DD`, keeping the 5 newest), then **Load the new data on the server** (`refresh-data`) |
-| **Update the project summary for Claude chats** (`context-pack.yml`) | every push to `main`, issue changes; by hand | **Make and publish the summary** on the `context-pack` release |
+| `CI` (`ci.yml`) | every PR and push to `main` | ruff and pytest (SQLite and PostgreSQL), `npm run lint`, `npm test` and `npm run build` for `web/`, shellcheck and the container deploy test (`tests/vm/stack_test.sh`); must pass before a PR can merge |
+| `Deploy to VM` (`deploy-vm.yml`) | push to `main` once CI passes; by hand | sends the commit to the server, which builds and starts its containers (below) |
+| `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as the release `data-YYYY-MM-DD` (keeps the 5 newest), then asks the server to install it (`refresh-data`) |
+| `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release |
 
 ### Where settings and secrets live
 
 | Name | Kind | Used by |
 |---|---|---|
-| `VM_HOST`, `VM_SSH_PORT`, `VM_PUBLIC_URL` | repository **variables** | the server and weekly data workflows |
-| `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` | repository **secrets** | the server and weekly data workflows |
+| `VM_HOST`, `VM_SSH_PORT`, `VM_PUBLIC_URL` | repository **variables** | Deploy to VM, Pipeline |
+| `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` | repository **secrets** | Deploy to VM, Pipeline |
 | `OPENALEX_MAILTO`, `UNZA_STAFF_LIST_URL` | repository **variables** | Pipeline |
 | `OPENALEX_API_KEY`, `ORCID_CLIENT_ID`, `ORCID_CLIENT_SECRET`, `OJS_API_TOKEN` | **secrets of the `pipeline` environment** (runs on `main` only) | Pipeline |
 | sign-in, mail and database settings (`IHUB_*`) | `/etc/ihub/api.env`, `web.env`, `postgres.env` **on the server** (section 3) | the containers |
@@ -142,11 +140,11 @@ Run from `/opt/ihub/stack` as `sudo -u ihub docker compose ...` (shown as `dc`):
 | Logs | `dc logs -f --tail 100 api web nginx` |
 | Restart one service | `dc restart api` |
 | Stop / start everything | `dc stop` · `dc up -d --wait` |
-| Refresh the data now | `sudo systemctl start ihub-data.service` (log: `journalctl -u ihub-data`), or Actions → Collect the research data every week → Run workflow |
+| Refresh the data now | `sudo systemctl start ihub-data.service` (log: `journalctl -u ihub-data`), or Actions → Pipeline → Run workflow |
 | Back up now | `sudo systemctl start ihub-backup.service` |
 | Timers | `systemctl list-timers 'ihub-*'` |
 | Images on the server | `docker image ls` |
-| Roll back | Actions → Put the new version live on the server → Run workflow with the older commit |
+| Roll back | Actions → Deploy to VM → Run workflow with the older commit |
 
 A damaged image is replaced by deploying again (Run workflow, same commit): the images are rebuilt from the source. Base images (`postgres`, `nginx`, `python`, `node`) are pulled fresh at each build, so a deploy also picks up their security patches.
 

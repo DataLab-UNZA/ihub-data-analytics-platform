@@ -53,10 +53,10 @@ Implement step 5 only. Before writing code, describe how SciVal, Dimensions and 
 ## Prompt 7: commit, pull request and deploy
 
 ```
-We are ready to commit. Ask us whose change this is and who reviewed it, with numbered options from the Team tab, and read the matching Prompt Log rows for the trailers, as CLAUDE.md describes. Then commit on a feature branch, push, and open a pull request into main with a short description of what the team built. When CI passes, merge it, then show us the "Put the new version live on the server" run, and give us the live URL once it is deployed.
+We are ready to commit. Ask us whose change this is and who reviewed it, with numbered options from the Team tab, and read the matching Prompt Log rows for the trailers, as CLAUDE.md describes. Then commit on a feature branch, push, and open a pull request into main with a short description of what the team built. When CI passes, merge it, then show us the Deploy to VM run that puts it live, and give us the live URL once it is deployed.
 ```
 
-After the merge, run the **Collect the research data every week** workflow by hand (Actions → Collect the research data every week → Run workflow) so that the live app is rebuilt with real OpenAlex data.
+After the merge, run the **Pipeline** workflow by hand (Actions → Pipeline → Run workflow) so that the live app is rebuilt with real OpenAlex data.
 
 ---
 

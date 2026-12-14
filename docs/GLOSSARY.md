@@ -5,7 +5,7 @@ This glossary explains terms used throughout the iHub Data Analytics Platform.
 
 ## CI
 
-Continuous integration (CI) automatically checks proposed changes, including formatting, linting and tests. In this project, the **Check every change** workflow runs on every pull request.
+Continuous integration (CI) automatically checks proposed changes, including formatting, linting and tests. In this project, the lint-and-test workflow runs on pull requests.
 
 ## Connector
 

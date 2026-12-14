@@ -28,7 +28,7 @@ images and deletes the folder.
 | When | What |
 |---|---|
 | every merge to `main`, once the checks pass | GitHub sends the new version here; it is built, started, and undone if it is not healthy |
-| after the weekly data workflow on GitHub | GitHub asks this server to install the new data release |
+| after the weekly Pipeline workflow on GitHub | GitHub asks this server to install the new data release |
 | daily 01:30 UTC | `ihub-backup.timer`: database backup |
 | daily 05:00 UTC | `ihub-data.timer`: data refresh, in case GitHub's request failed |
 
@@ -43,4 +43,4 @@ Run from `/opt/ihub/stack`; `dc` means `sudo -u ihub docker compose`.
 | Restart the API (after adding private files) | `dc restart api` |
 | Refresh the data now | `sudo systemctl start ihub-data.service` |
 | Back up now | `sudo systemctl start ihub-backup.service` |
-| Roll back | on GitHub: Actions → Put the new version live on the server → Run workflow, with an older commit |
+| Roll back | on GitHub: Actions → Deploy to VM → Run workflow, with an older commit |
