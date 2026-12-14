@@ -105,7 +105,7 @@ Each workflow, job and step is named in plain English, so anyone can follow a ru
 
 | Workflow (file) | When it runs | What it does |
 |---|---|---|
-| **Check every change** (`ci.yml`) | every PR and push to `main` | three jobs, which must all pass before a PR can merge: **Check and test the Python code** (ruff, pytest on SQLite and PostgreSQL), **Check and build the website** (`npm run lint`, `npm run build`), **Test the server set-up scripts** (shellcheck, and a practice deploy with `tests/vm/stack_test.sh`) |
+| **Check every change** (`ci.yml`) | every PR and push to `main` | three jobs, which must all pass before a PR can merge: **Check and test the Python code** (ruff, pytest on SQLite and PostgreSQL), **Check and build the website** (`npm run lint`, `npm test`, `npm run build`), **Test the server set-up scripts** (shellcheck, and a practice deploy with `tests/vm/stack_test.sh`) |
 | **Put the new version live on the server** (`deploy-vm.yml`) | push to `main` once the checks pass; by hand | **Send the new version to the server**, which builds and starts its containers (below) |
 | **Collect the research data every week** (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | **Collect and build the research data** (`python -m ihub.ingest`, `dbt build`, publish `ihub.duckdb` as the release `data-YYYY-MM-DD`, keeping the 5 newest), then **Load the new data on the server** (`refresh-data`) |
 | **Update the project summary for Claude chats** (`context-pack.yml`) | every push to `main`, issue changes; by hand | **Make and publish the summary** on the `context-pack` release |
