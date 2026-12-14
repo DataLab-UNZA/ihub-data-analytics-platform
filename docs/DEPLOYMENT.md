@@ -179,7 +179,7 @@ The staff roster and the anonymised student extracts are personal data. They are
 | staff roster | `/var/lib/ihub/private/staff_roster.csv` |
 | student extracts | `/var/lib/ihub/private/students/*.xlsx` |
 
-Nothing automatic touches this folder: deploys, rollbacks, the data refresh and the backup leave it exactly as it is, and CI proves it on every change (`tests/vm/stack_test.sh`, check 7). Never put these files under `/opt/ihub`: the deploy and the installer replace what is there.
+Nothing automatic touches this folder: deploys, rollbacks, the data refresh and the backup leave it exactly as it is, and CI proves it on every change (`tests/vm/stack_test.sh`, check 8). Never put these files under `/opt/ihub`: the deploy and the installer replace what is there.
 
 To add or replace them, from your own computer:
 
