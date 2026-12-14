@@ -12,7 +12,8 @@ DBeaver ──ssh tunnel──► 127.0.0.1:5432 (postgres, read-only login ihub
 merge to main ──► CI passes ──► Deploy to VM ──ssh: commit + source .tar.gz──► ihub-deploy on the VM:
     unpack to a private temp folder ──► build ihub-api:<commit>, ihub-web:<commit> ──► compose up --wait
     ──► healthy? keep : start the previous release again ──► delete the source, the build cache, old images
-Monday 05:00 UTC  ihub-data.timer: newest data release, checked, swapped in, loaded into PostgreSQL
+Pipeline published a data release ──ssh: refresh-data──► ihub-deploy: newest release, checked, swapped in,
+    loaded into PostgreSQL (ihub-data.timer does the same daily at 05:00 UTC, in case that failed)
 Every day 01:30 UTC  ihub-backup.timer: pg_dump of the whole database, checked, 14 days kept
 ```
 
@@ -21,7 +22,7 @@ No source code stays on the server: only Docker images, containers, the settings
 | On the server | What it holds |
 |---|---|
 | `/opt/ihub/stack` | the live `compose.yaml`, Nginx and PostgreSQL configuration, and `.env` naming the live commit |
-| `/usr/local/sbin/ihub-deploy` | the deploy command (the only thing GitHub's key may run) |
+| `/usr/local/sbin/ihub-deploy` | the command GitHub's key may run, and nothing else: deploy a commit, or `refresh-data` |
 | Docker volume `ihub_pgdata` | PostgreSQL's data |
 | `/var/lib/ihub/data` | `ihub.duckdb` (and `.previous`, `.release`) |
 | `/var/lib/ihub/private` | private files (staff roster, student extracts); mode 700 |
@@ -54,6 +55,8 @@ sudo bash install.sh \
 ```
 
 It installs Docker Engine and Compose from Docker's signed repository; creates the `ihub` user (allowed to use Docker, no password) and the folders above; writes `/etc/ihub/*.env`, generating the PostgreSQL passwords and the sign-in secret on the server and keeping any value already there; installs the deploy command, the deploy key (forced to run it, nothing else), the data and backup timers and the firewall (the SSH port sshd uses, rate-limited, plus 80 and 443); deploys `main` (or `--ref <commit or branch>`); and loads the newest data release.
+
+**What a deploy does not change.** A deploy replaces the containers and `compose.yaml` only. The command GitHub's key runs (`ihub-deploy`), the timers, the firewall and the settings are installed by `install.sh`. After a merge that changes `deploy/vm/install.sh` or `deploy/vm/ihub-deploy`, download `install.sh` again as above and run `sudo bash install.sh` with no options: it keeps every setting, the deploy key, the data and the private files.
 
 **Moving from the native install (ADR-023).** The same command does it: it stops and removes the `ihub-api`, `ihub-web`, data and backup services and the server's own Nginx, deletes the releases, the Git clone and uv, moves `ihub.duckdb` to `/var/lib/ihub/data`, and keeps the old SQLite stores in `/var/lib/ihub/native` (root only). The existing `api.env` (SMTP, admins) is kept. Accounts start afresh in PostgreSQL: people sign in again, and `--admins` addresses become admins again.
 
@@ -100,15 +103,15 @@ Then delete `ihub_deploy` from your computer.
 |---|---|---|
 | `CI` (`ci.yml`) | every PR and push to `main` | ruff and pytest (SQLite and PostgreSQL), `npm run lint` and `npm run build` for `web/`, shellcheck and the container deploy test (`tests/vm/stack_test.sh`); must pass before a PR can merge |
 | `Deploy to VM` (`deploy-vm.yml`) | push to `main` once CI passes; by hand | sends the commit to the server, which builds and starts its containers (below) |
-| `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | runs `python -m ihub.ingest` and `dbt build`, and publishes `ihub.duckdb` as the release `data-YYYY-MM-DD` (keeps the 5 newest) |
+| `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as the release `data-YYYY-MM-DD` (keeps the 5 newest), then asks the server to install it (`refresh-data`) |
 | `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release |
 
 ### Where settings and secrets live
 
 | Name | Kind | Used by |
 |---|---|---|
-| `VM_HOST`, `VM_SSH_PORT`, `VM_PUBLIC_URL` | repository **variables** | Deploy to VM |
-| `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` | repository **secrets** | Deploy to VM |
+| `VM_HOST`, `VM_SSH_PORT`, `VM_PUBLIC_URL` | repository **variables** | Deploy to VM, Pipeline |
+| `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` | repository **secrets** | Deploy to VM, Pipeline |
 | `OPENALEX_MAILTO`, `UNZA_STAFF_LIST_URL` | repository **variables** | Pipeline |
 | `OPENALEX_API_KEY`, `ORCID_CLIENT_ID`, `ORCID_CLIENT_SECRET`, `OJS_API_TOKEN` | **secrets of the `pipeline` environment** (runs on `main` only) | Pipeline |
 | sign-in, mail and database settings (`IHUB_*`) | `/etc/ihub/api.env`, `web.env`, `postgres.env` **on the server** (section 3) | the containers |
@@ -134,7 +137,7 @@ Run from `/opt/ihub/stack` as `sudo -u ihub docker compose ...` (shown as `dc`):
 | Logs | `dc logs -f --tail 100 api web nginx` |
 | Restart one service | `dc restart api` |
 | Stop / start everything | `dc stop` · `dc up -d --wait` |
-| Refresh the data now | `sudo systemctl start ihub-data.service` (log: `journalctl -u ihub-data`) |
+| Refresh the data now | `sudo systemctl start ihub-data.service` (log: `journalctl -u ihub-data`), or Actions → Pipeline → Run workflow |
 | Back up now | `sudo systemctl start ihub-backup.service` |
 | Timers | `systemctl list-timers 'ihub-*'` |
 | Images on the server | `docker image ls` |

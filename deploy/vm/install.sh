@@ -10,8 +10,9 @@
 #   --public-url <url>          IHUB_PUBLIC_URL, written to /etc/ihub/api.env if empty there
 #   --admins <emails>           IHUB_BOOTSTRAP_ADMINS, likewise (comma-separated)
 #   --deploy-key "<ssh public key>"
-#                               lets GitHub's Deploy to VM workflow sign in as ihub; the key
-#                               can run /usr/local/sbin/ihub-deploy and nothing else
+#                               lets GitHub (Deploy to VM, and the Pipeline's data refresh)
+#                               sign in as ihub; the key can run /usr/local/sbin/ihub-deploy
+#                               and nothing else
 #
 # It installs Docker Engine from Docker's own repository; creates the ihub user (allowed to
 # run Docker) and its folders; writes /etc/ihub/*.env without overwriting them, generating
@@ -258,11 +259,11 @@ if [[ -n $deploy_key ]]; then
   fi
 fi
 
-log "Timers: data refresh (Mondays 05:00 UTC) and database backup (daily 01:30 UTC)"
-job_unit() { # job_unit <name> <service> <description>
+log "Timers: data refresh (daily 05:00 UTC) and database backup (daily 01:30 UTC)"
+job_unit() { # job_unit <name> <description> <command>
   cat >"/etc/systemd/system/ihub-$1.service" <<UNIT
 [Unit]
-Description=$3
+Description=$2
 Requires=docker.service
 After=docker.service
 
@@ -271,19 +272,23 @@ Type=oneshot
 User=ihub
 Group=ihub
 WorkingDirectory=$STACK_DIR
-ExecStart=/usr/bin/docker compose --project-name ihub --project-directory $STACK_DIR -f $STACK_DIR/compose.yaml --profile jobs run --rm --no-TTY $2
+ExecStart=$3
 UNIT
 }
-job_unit data warehouse "iHub research data refresh (newest release, loaded into PostgreSQL)"
-job_unit backup backup "iHub PostgreSQL backup"
+# The data refresh is the same command GitHub's Pipeline runs: it waits for a deploy.
+job_unit data "iHub research data refresh (newest release, loaded into PostgreSQL)" \
+  "$DEPLOY_CMD refresh-data"
+job_unit backup "iHub PostgreSQL backup" \
+  "/usr/bin/docker compose --project-name ihub --project-directory $STACK_DIR -f $STACK_DIR/compose.yaml --profile jobs run --rm --no-TTY backup"
 cat >/etc/systemd/system/ihub-data.timer <<'UNIT'
-# Mondays 05:00 UTC (07:00 in Lusaka), three hours after the pipeline publishes the week's
-# release. Runs late after a shutdown.
+# Daily at 05:00 UTC (07:00 in Lusaka): a backup for the Pipeline, which asks for a refresh
+# as soon as it has published the week's release. With nothing new it changes nothing.
+# Runs late after a shutdown.
 [Unit]
-Description=Weekly iHub research data refresh
+Description=Daily iHub research data refresh (backup for the Pipeline's own request)
 
 [Timer]
-OnCalendar=Mon *-*-* 05:00:00 UTC
+OnCalendar=*-*-* 05:00:00 UTC
 Persistent=true
 RandomizedDelaySec=10min
 

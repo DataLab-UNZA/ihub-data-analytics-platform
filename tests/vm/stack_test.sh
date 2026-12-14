@@ -11,7 +11,9 @@
 #   4. the research mart loads into PostgreSQL from inside the api image;
 #   5. the backup job writes a dump pg_restore can read;
 #   6. a release that does not become healthy is undone and the previous one keeps running;
-#   7. the private files (student extracts, staff roster) are exactly as they were before.
+#   7. "ihub-deploy refresh-data" (what GitHub's Pipeline asks for) installs the newest data
+#      release from GitHub, and any other word is refused;
+#   8. the private files (student extracts, staff roster) are exactly as they were before.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -152,7 +154,16 @@ compose up --detach --wait --wait-timeout 300 >/dev/null
 curl -fsS "$BASE/healthz" >/dev/null || fail "the previous release is not serving"
 pass "an unhealthy release is undone, its images removed, and the previous one serves"
 
-# --- 7. Private files untouched -------------------------------------------------------------
+# --- 7. GitHub's data refresh -----------------------------------------------------------------
+if "$repo/deploy/vm/ihub-deploy" "rm -rf /" </dev/null >/dev/null 2>&1; then
+  fail "ihub-deploy accepted a command other than a commit or refresh-data"
+fi
+"$repo/deploy/vm/ihub-deploy" refresh-data </dev/null
+[[ $(cat "$IHUB_DATA_DIR/data/ihub.duckdb.release") == data-* ]] || fail "refresh-data did not install a data release"
+[[ $(reader "SELECT obj_description('marts'::regnamespace)") == data-* ]] || fail "refresh-data did not load the release into PostgreSQL"
+pass "refresh-data installs the newest data release and loads it; other commands are refused"
+
+# --- 8. Private files untouched -------------------------------------------------------------
 [[ $(private_files) == "$private_before" ]] ||
   fail "the private files changed during deploys, the data load, the backup or the rollback"
 pass "the private files are exactly as they were before"

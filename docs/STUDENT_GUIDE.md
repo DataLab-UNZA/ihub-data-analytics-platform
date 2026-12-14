@@ -174,7 +174,7 @@ Ready-made prompts are in [`STUDENT_PROMPTS.md`](STUDENT_PROMPTS.md).
 - **Every merge to `main`** goes live by itself: once **CI** passes on `main`, **Deploy to VM** sends that commit to the server, which builds it and switches over. If the new version is not healthy, the server keeps the previous one and the run turns red.
 - **Before merging, check:** CI on the pull request is green, a teammate reviewed it, and you know what it changes. After it goes live, open the app and check that it works.
 - **If a deploy breaks the app,** tell the team at once. To roll back: **Actions → Deploy to VM → Run workflow**, with the previous good commit in **ref** (see [`DEPLOYMENT.md`](DEPLOYMENT.md#everyday-commands)).
-- The data is refreshed every Monday at 04:00 Lusaka time by the **Pipeline** workflow. It needs no approval.
+- The data is refreshed every Monday by the **Pipeline** workflow (due at 04:00 Lusaka time; GitHub often starts it later), which then asks the server to load it. It needs no approval.
 
 ---
 
