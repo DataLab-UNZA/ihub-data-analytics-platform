@@ -4,12 +4,16 @@
 #
 # It sends the working tree to deploy/vm/ihub-deploy exactly as GitHub does (a .tar.gz on
 # standard input), with the server's folders replaced by a temporary folder, and checks:
-#   1. the stack starts healthy behind Nginx and serves the sign-in page and the mart;
+#   1. the stack starts healthy behind Nginx, serves the sign-in page and the mart, and the
+#      deploy reports the private files the api can read;
 #   2. no source code is left behind, and only the deployed commit's images remain;
 #   3. the app's data is in PostgreSQL, the DBeaver login can read it and change nothing;
 #   4. the research mart loads into PostgreSQL from inside the api image;
 #   5. the backup job writes a dump pg_restore can read;
-#   6. a release that does not become healthy is undone and the previous one keeps running.
+#   6. a release that does not become healthy is undone and the previous one keeps running;
+#   7. "ihub-deploy refresh-data" (what GitHub's Pipeline asks for) installs the newest data
+#      release from GitHub, and any other word is refused;
+#   8. the private files (student extracts, staff roster) are exactly as they were before.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -49,6 +53,13 @@ running_tag() { compose ps --format '{{.Image}}' api | sed 's/^ihub-api://'; }
 
 mkdir -p "$IHUB_CONF_DIR" "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private/students" "$IHUB_BACKUP_DIR" "$SRC_TMP"
 chmod 777 "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private" "$IHUB_BACKUP_DIR"
+# Stand-ins for the private files (never real ones): deploys, data loads, backups and rollbacks
+# must leave them exactly as they are.
+printf 'synthetic student extract\n' >"$IHUB_DATA_DIR/private/students/stack-test.xlsx"
+printf 'name,email\n' >"$IHUB_DATA_DIR/private/staff_roster.csv"
+chmod 644 "$IHUB_DATA_DIR/private/students/stack-test.xlsx" "$IHUB_DATA_DIR/private/staff_roster.csv"
+private_files() { (cd "$IHUB_DATA_DIR/private" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+private_before=$(private_files)
 pg_password=$(openssl rand -hex 16)
 reader_password=$(openssl rand -hex 16)
 cat >"$IHUB_CONF_DIR/postgres.env" <<ENV
@@ -72,13 +83,17 @@ ENV
 (cd "$repo" && uv run --quiet python -c \
   "import sys; from pathlib import Path; from tests.conftest import build_mart_db; build_mart_db(Path(sys.argv[1]))" \
   "$IHUB_DATA_DIR/data/ihub.duckdb")
-chmod 644 "$IHUB_DATA_DIR/data/ihub.duckdb"
+# On the server the data file belongs to the containers' user (10001). Here it belongs to the
+# test's user, so it must be writable by all: the data refresh keeps the old file as
+# ihub.duckdb.previous with a hard link, which Linux allows only on a file the caller owns or
+# can both read and write (fs.protected_hardlinks).
+chmod 666 "$IHUB_DATA_DIR/data/ihub.duckdb"
 
 sha_a=$(printf 'a%.0s' {1..40})
 sha_b=$(printf 'b%.0s' {1..40})
 
 # --- 1. First deploy -------------------------------------------------------------------------
-deploy "$sha_a"
+deploy "$sha_a" | tee "$work/first.log"
 curl -fsS "$BASE/nginx-health" >/dev/null || fail "Nginx does not answer"
 health=$(curl -fsS "$BASE/healthz")
 [[ $(jq -r .status <<<"$health") == ok && $(jq -r .mart_available <<<"$health") == true ]] ||
@@ -88,6 +103,11 @@ pass "the stack is healthy behind Nginx and the mart is readable"
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/health") != 200 ]] ||
   fail "the API is reachable from outside the stack"
 pass "only the web app is public"
+for expected in "student extracts: 1 of 1 readable" "staff roster: readable"; do
+  grep -q "$expected" "$work/first.log" || fail "the deploy did not report: $expected"
+done
+! grep -q "stack-test.xlsx" "$work/first.log" || fail "the deploy printed a private file's name"
+pass "the deploy reports the private files the api can read, by count only"
 
 # --- 2. No source code left, only this release's images ----------------------------------------
 [[ -z $(ls -A "$SRC_TMP") ]] || fail "source code was left in $SRC_TMP: $(ls "$SRC_TMP")"
@@ -137,5 +157,19 @@ compose up --detach --wait --wait-timeout 300 >/dev/null
 [[ -z $(ls -A "$SRC_TMP") ]] || fail "the failed deploy left source code behind"
 curl -fsS "$BASE/healthz" >/dev/null || fail "the previous release is not serving"
 pass "an unhealthy release is undone, its images removed, and the previous one serves"
+
+# --- 7. GitHub's data refresh -----------------------------------------------------------------
+if "$repo/deploy/vm/ihub-deploy" "rm -rf /" </dev/null >/dev/null 2>&1; then
+  fail "ihub-deploy accepted a command other than a commit or refresh-data"
+fi
+"$repo/deploy/vm/ihub-deploy" refresh-data </dev/null
+[[ $(cat "$IHUB_DATA_DIR/data/ihub.duckdb.release") == data-* ]] || fail "refresh-data did not install a data release"
+[[ $(reader "SELECT obj_description('marts'::regnamespace)") == data-* ]] || fail "refresh-data did not load the release into PostgreSQL"
+pass "refresh-data installs the newest data release and loads it; other commands are refused"
+
+# --- 8. Private files untouched -------------------------------------------------------------
+[[ $(private_files) == "$private_before" ]] ||
+  fail "the private files changed during deploys, the data load, the backup or the rollback"
+pass "the private files are exactly as they were before"
 
 printf '\nAll container deploy checks passed.\n'

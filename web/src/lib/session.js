@@ -17,7 +17,7 @@ export function signInRequired() {
   return process.env.IHUB_REQUIRE_SIGN_IN !== 'false';
 }
 
-/** Cookies are Secure whenever the browser reached us over HTTPS (Cloud Run sets the header). */
+/** Cookies are Secure whenever the browser reached us over HTTPS (Nginx sets the header). */
 export function isSecure(request) {
   const proto = request.headers.get('x-forwarded-proto') ?? new URL(request.url).protocol.replace(':', '');
   return proto === 'https';

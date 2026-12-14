@@ -3,7 +3,7 @@
 - **Status:** Proposed
 - **Date:** December 13, 2026
 - **Decided by:** Bruce Mainza, for review by Lighton Phiri
-- **Supersedes:** decisions 1 to 4, 6 and 7 of [ADR-023](ADR-023-hosting-on-a-virtual-machine.md); its decisions 5 and 8 (SSH deploys after CI, Cloud Run by hand only) stay
+- **Supersedes:** decisions 1 to 4, 6 and 7 of [ADR-023](ADR-023-hosting-on-a-virtual-machine.md); its decisions 5 and 8 (SSH deploys after CI, Cloud Run by hand only) stay; decision 8 was later superseded by [ADR-025](ADR-025-retire-cloud-run.md)
 
 ## Context
 

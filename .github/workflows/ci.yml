@@ -79,6 +79,9 @@ jobs:
       - name: Lint (eslint)
         run: npm run lint
 
+      - name: Test (node --test)
+        run: npm test
+
       - name: Build (next build)
         run: npm run build
 
@@ -90,7 +93,8 @@ jobs:
 
       - name: Check the VM scripts (shellcheck)
         run: >-
-          shellcheck deploy/vm/*.sh deploy/vm/ihub-deploy deploy/vm/postgres/initdb/*.sh
+          shellcheck deploy/vm/*.sh deploy/vm/ihub-deploy deploy/vm/ihub-status
+          deploy/vm/postgres/initdb/*.sh
           tests/vm/*.sh
 
       - name: Check the Compose file

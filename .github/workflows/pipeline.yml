@@ -1,13 +1,10 @@
 name: Pipeline
 
-# Weekly data refresh (Mondays 02:00 UTC = 04:00 in Lusaka), or by hand.
-# 1. build-data: runs the connectors and dbt, then publishes ihub.duckdb as the
-#    GitHub Release data-YYYY-MM-DD (keeping the five newest).
-# 2. live-commit: finds the commit that is currently live on Cloud Run.
-# 3. redeploy: rebuilds that same commit with the new data, so a data refresh
-#    never ships code that has not been approved for production.
-# Steps 2 and 3 run only while the repository variable CLOUD_RUN_ENABLED is true.
-# The VM (ADR-024) fetches the new release itself (ihub-data.timer, Mondays 05:00 UTC).
+# Weekly data refresh (Mondays 02:00 UTC = 04:00 in Lusaka; GitHub often starts it hours
+# late), or by hand. It runs the connectors and dbt, then publishes ihub.duckdb as the
+# GitHub Release data-YYYY-MM-DD (keeping the five newest). Public research metadata only.
+# Then refresh-vm asks the server (ADR-024) to install that release at once; the server's
+# daily ihub-data.timer catches up if this fails.
 # API credentials are secrets of the "pipeline" environment (main only).
 # See docs/DEPLOYMENT.md.
 
@@ -74,37 +71,40 @@ jobs:
             --jq '[.[] | select(.tagName | startswith("data-"))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
             | while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
 
-  live-commit:
-    name: live-commit
+  refresh-vm:
+    name: refresh-vm
     needs: build-data
-    if: vars.CLOUD_RUN_ENABLED == 'true'
+    # Skips itself until the server's address is set (docs/DEPLOYMENT.md).
+    if: vars.VM_HOST != ''
     runs-on: ubuntu-latest
+    environment:
+      name: production-vm
+      url: ${{ vars.VM_PUBLIC_URL || format('http://{0}', vars.VM_HOST) }}
     permissions:
       contents: read
-      id-token: write
-    outputs:
-      sha: ${{ steps.live.outputs.sha }}
+    timeout-minutes: 45
     steps:
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
-      - name: Find the commit that is live
-        id: live
+      - name: Set up the SSH key
+        env:
+          SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
         run: |
-          sha="$(gcloud run services describe ihub-app --region "${{ vars.GCP_REGION }}" \
-            --format='value(metadata.labels.commit-sha)' 2>/dev/null || true)"
-          echo "sha=${sha:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "Redeploying commit ${sha:-$GITHUB_SHA} with the new data." >> "$GITHUB_STEP_SUMMARY"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_vm
+          chmod 600 ~/.ssh/id_vm
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
 
-  redeploy:
-    name: redeploy
-    needs: live-commit
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/deploy.yml
-    with:
-      ref: ${{ needs.live-commit.outputs.sha }}
-      environment: pipeline
+      - name: Install the new data on the VM
+        env:
+          HOST: ${{ vars.VM_HOST }}
+          PORT: ${{ vars.VM_SSH_PORT || '22' }}
+        run: |
+          # The deploy key's forced command (ihub-deploy) accepts this one fixed word: it
+          # downloads the newest release, checks it, swaps it in and loads it into PostgreSQL.
+          ssh -i ~/.ssh/id_vm -p "$PORT" -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            -o ServerAliveInterval=30 "ihub@$HOST" refresh-data < /dev/null
+          echo "The server installed the newest data release." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/id_vm

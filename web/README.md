@@ -18,6 +18,7 @@ npm run dev        # http://localhost:3000
 npm run build      # production build
 npm run start      # serve the production build
 npm run lint
+npm test           # tests/*.test.mjs, with Node's own test runner (CI runs it too)
 ```
 
 Requires Node 20.9 or later. The API address is `IHUB_API_URL` (default `http://127.0.0.1:8000`; see `.env.example`).

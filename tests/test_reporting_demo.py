@@ -218,7 +218,7 @@ def test_the_demo_can_never_be_deployed(monkeypatch: pytest.MonkeyPatch) -> None
         assert "reporting_demo" not in (ROOT / dockerfile).read_text()
     for source in (ROOT / "src").rglob("*.py"):
         assert "reporting_demo" not in source.read_text(encoding="utf-8"), source
-    monkeypatch.setenv("K_SERVICE", "ihub-app")
+    monkeypatch.setattr(demo, "SERVER_SETTINGS", ROOT)  # a folder that exists
     with pytest.raises(demo.DemoError):
         demo.refuse_deployments()
 
@@ -232,8 +232,8 @@ def test_nothing_copied_into_an_image_can_hold_the_demo() -> None:
     ]
     sources = {source for line in copied for source in line}
     assert sources == {"pyproject.toml", "uv.lock", "README.md", "src", "data"}
-    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
-    assert re.search(r'/web:\$REF" web$', deploy, re.MULTILINE)  # built from web/ only
+    deploy = (ROOT / "deploy" / "vm" / "deploy.sh").read_text()
+    assert re.search(r'^build ihub-web "\$SRC/web"$', deploy, re.MULTILINE)  # built from web/ only
     assert not list((ROOT / "web" / "src").rglob("*reporting_demo*"))
     for folder in ("src", "web/src", "deploy", ".github"):
         for path in (ROOT / folder).rglob("*"):

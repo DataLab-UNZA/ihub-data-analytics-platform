@@ -528,14 +528,6 @@ def test_reporting_is_off_unless_switched_on(insights_db: Path, tmp_path: Path) 
     assert build_reporting_service(on, lambda: insights_db, lambda: None) is not None
 
 
-def test_reporting_never_starts_on_cloud_run(insights_db: Path, tmp_path: Path) -> None:
-    database = tmp_path / "never.sqlite"
-    on = Settings(_env_file=None, ihub_reporting_enabled=True, ihub_reporting_db_path=database)
-    cloud_run = {"K_SERVICE": "ihub-app"}
-    assert build_reporting_service(on, lambda: insights_db, lambda: None, cloud_run) is None
-    assert not database.exists()  # nothing was even created
-
-
 # --- the API -------------------------------------------------------------------------------------
 
 

@@ -10,6 +10,7 @@
 #    running one, then switch to it and start the new containers;
 # 3. wait until every container reports healthy; if one does not, go back to the previous
 #    configuration and images and fail;
+#    then say which private files (student extracts, staff roster) the api can read;
 # 4. delete every other iHub image and iHub's build cache, which holds source code.
 #
 # Images are built by iHub's own BuildKit builder ("ihub"), so emptying its cache never
@@ -123,6 +124,17 @@ if ! compose up --detach --remove-orphans --wait --wait-timeout "$WAIT_SECONDS";
 fi
 rm -rf "$STACK_DIR.previous"
 note "every container is healthy"
+
+# The private files are copied by hand and never touched by a deploy (docs/DEPLOYMENT.md).
+# A file the api cannot read looks like a missing one, so say what it can read: counts only,
+# never a name, because this output is the GitHub run's log. "warning:" lines also become
+# warnings on the run's summary page. A warning never fails the deploy.
+log "Private files"
+compose exec -T api python -m ihub.private_files 2>/dev/null |
+  while IFS= read -r line; do
+    note "$line"
+    [[ $line != warning:* ]] || printf '::warning title=Private files on the server::%s\n' "${line#warning: }"
+  done || note "warning: the private files could not be checked"
 
 # --- 3. Clean up ------------------------------------------------------------------------------
 log "Removing old images and the build cache"

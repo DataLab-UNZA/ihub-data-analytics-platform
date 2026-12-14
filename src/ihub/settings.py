@@ -13,7 +13,6 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="", extra="ignore")
 
     # Storage
-    ihub_data_dir: Path = Path("data")
     ihub_duckdb_path: Path = Path("data/ihub.duckdb")
     # Private HR roster used to credit schools (ADR-012). Git-ignored; absent in production.
     ihub_staff_roster_path: Path = Path("data/private/staff_roster.csv")
@@ -48,7 +47,7 @@ class Settings(BaseSettings):
     ihub_database_url: SecretStr | None = None
     ihub_auth_db_path: Path = Path("data/auth.sqlite")
     # Explicitly allow the SQLite account store in production when IHUB_DATABASE_URL is not
-    # set. It is for demonstrations only: Cloud Run can erase it at any restart.
+    # set. It is for demonstrations only: a new container starts with no accounts.
     ihub_allow_ephemeral_auth: bool = False
     # Saved charts and dashboards (ihub.workspace)
     ihub_workspace_db_path: Path = Path("data/workspace.sqlite")

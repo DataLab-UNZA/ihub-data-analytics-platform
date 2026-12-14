@@ -14,7 +14,7 @@ is unchanged. A small local server stands in front of the web app and answers th
 form itself for the demo addresses; everything else it passes on untouched.
 
 * This folder is left out of the API and web container images, and the script refuses to run
-  on Cloud Run.
+  on the iHub server.
 * The local server, the API and the web app listen on 127.0.0.1 only.
 * Only the four demo addresses skip the code. The sign-in form must come from this site
   (Origin checked), and requests under any other host name are refused.
@@ -70,6 +70,8 @@ DATABASE_URL = (
     "/releases/latest/download/ihub.duckdb"
 )
 SCHOOL = "School of Natural and Applied Sciences"
+#: The server's settings folder (docs/DEPLOYMENT.md): the demo refuses to run where it exists.
+SERVER_SETTINGS = Path("/etc/ihub")
 DEPARTMENT = "Pure and Applied Chemistry"
 #: The first port tried for each server; the next free one is used when it is taken.
 #: People open SITE_PORT; the web app itself runs behind it on WEB_PORT.
@@ -651,7 +653,7 @@ def run(
 
 
 def refuse_deployments() -> None:
-    if os.environ.get("K_SERVICE"):  # set by Cloud Run
+    if SERVER_SETTINGS.exists():  # the iHub server
         raise DemoError("The demo signs people in without a code and never runs in a deployment.")
 
 

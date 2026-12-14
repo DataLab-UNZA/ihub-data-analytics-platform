@@ -4,7 +4,7 @@
 - ``IHUB_ENV`` defaults to production. Only ``development`` allows a temporary secret
   (sign-ins end when the API restarts) and the console email sender.
 - Accounts live in PostgreSQL when ``IHUB_DATABASE_URL`` is set (ADR-024). Otherwise they
-  live in a local SQLite file inside the app (ADR-018); Cloud Run's disk is temporary, so
+  live in a local SQLite file inside the app (ADR-018), which a new container loses, so
   production then needs ``IHUB_ALLOW_EPHEMERAL_AUTH=true`` to accept that.
 - A sign-in method is offered only when it is configured: Google needs the client ID,
   client secret and public URL; email codes need a mail transport (ihub.mail).
@@ -89,7 +89,7 @@ def build_auth_service(settings: Settings, *, clock: Clock = utc_now) -> AuthSer
         raise AuthNotConfiguredError(
             "Sign-in is not available: set IHUB_DATABASE_URL to keep accounts in PostgreSQL, "
             "or IHUB_ALLOW_EPHEMERAL_AUTH=true to keep them in the app's local SQLite file "
-            "(erased when Cloud Run replaces the instance)."
+            "(lost whenever the container is replaced)."
         )
     config = AuthConfig(
         secret=secret,

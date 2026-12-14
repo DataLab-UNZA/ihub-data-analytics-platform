@@ -1,133 +1,193 @@
 # Deployment
 
-> **The app now runs on a VM ([DEPLOYMENT_VM.md](DEPLOYMENT_VM.md), ADR-024).** Cloud Run, below, is deployed only by hand.
+iHub runs on one Ubuntu virtual machine, in Docker containers, with PostgreSQL. It is the only place the app runs: Google Cloud Run was retired on December 14, 2026 ([ADR-025](decisions/ADR-025-retire-cloud-run.md), which also says how to bring it back). The design is in [ADR-024](decisions/ADR-024-containers-and-postgresql-on-the-vm.md). Every merge to `main` goes live on the server by itself once CI has passed.
 
-The web app runs on **Google Cloud Run** in the project `ihub-data-analytics-platform` (region `africa-south1`, Johannesburg), owned by `lighton.phiri@unza.ac.zm`. Deployment is automatic: **merge to `main`, a member of `ihub-deployers` approves, and the app is live a few minutes later.** Merges that change only documentation, tests or the context pack (see the `paths-ignore` list in `deploy.yml`) do not start a deploy. Nobody needs Google Cloud access. The reasons for this design are in [ADR-002](decisions/ADR-002-hosting.md).
-
-- **Public URL:** https://ihub-app-197899767407.africa-south1.run.app
-
-## How it works
+- **Live app:** http://102.210.96.160 (HTTPS needs a domain name; see "HTTPS and Google sign-in")
 
 ```
-merge to main ──► Deploy workflow ──► waits for approval (production) ──► build 2 images ──► Cloud Run
-Monday 02:00 UTC ──► Pipeline workflow ──► connectors + dbt ──► release data-YYYY-MM-DD
-                                     └──► redeploy the commit already live, with the new data
+browser ──► nginx :80 ──► web (Next.js :8080) ──► api (FastAPI :8000) ──► postgres (accounts, dashboards, reporting, marts)
+                                                        └── /var/lib/ihub/data/ihub.duckdb (read-only)
+DBeaver ──ssh tunnel──► 127.0.0.1:5432 (postgres, read-only login ihub_reader)
+
+merge to main ──► CI passes ──► Deploy to VM ──ssh: commit + source .tar.gz──► ihub-deploy on the VM:
+    unpack to a private temp folder ──► build ihub-api:<commit>, ihub-web:<commit> ──► compose up --wait
+    ──► healthy? keep : start the previous release again ──► delete the source, the build cache, old images
+Pipeline published a data release ──ssh: refresh-data──► ihub-deploy: newest release, checked, swapped in,
+    loaded into PostgreSQL (ihub-data.timer does the same daily at 05:00 UTC, in case that failed)
+Every day 01:30 UTC  ihub-backup.timer: pg_dump of the whole database, checked, 14 days kept
 ```
+
+No source code stays on the server: only Docker images, containers, the settings, the data and the backups.
+
+| On the server | What it holds |
+|---|---|
+| `/opt/ihub/README.md` | a map of the server, like this table (from `deploy/vm/SERVER_README.md`) |
+| `/opt/ihub/stack` | the live `compose.yaml`, Nginx and PostgreSQL configuration, and `.env` naming the live commit |
+| `/usr/local/bin/ihub-status` | `sudo ihub-status`: what is running, on one screen |
+| `/usr/local/sbin/ihub-deploy` | the command GitHub's key may run, and nothing else: deploy a commit, or `refresh-data` |
+| Docker volume `ihub_pgdata` | PostgreSQL's data |
+| `/var/lib/ihub/data` | `ihub.duckdb` (and `.previous`, `.release`) |
+| `/var/lib/ihub/private` | private files (staff roster, student extracts); mode 700 |
+| `/var/backups/ihub` | daily database dumps (root only) |
+| `/etc/ihub/api.env`, `web.env`, `postgres.env` | settings and secrets (root-owned, readable by the `ihub` group only) |
+
+Requirements: Ubuntu 22.04 or 24.04, 2 vCPUs, 4 GB of memory (the installer adds swap below that; the web build needs about 2 GB), 20 GB of disk.
+
+## 1. Sign in to the server with a key
+
+Never share a server password in a chat, an issue or a commit; if one was shared, change it with `passwd`. From your own computer:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/ihub_vm                     # set a passphrase
+ssh-copy-id -i ~/.ssh/ihub_vm.pub -p <ssh port> <admin user>@<server IP>
+ssh-add ~/.ssh/ihub_vm
+ssh -p <ssh port> <admin user>@<server IP>
+```
+
+## 2. Install (once; safe to repeat)
+
+Make the key GitHub will deploy with (on your computer; no passphrase, it will live in a GitHub secret): `ssh-keygen -t ed25519 -N "" -C github-deploy -f ihub_deploy`. On the server:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/DataLab-UNZA/ihub-data-analytics-platform/main/deploy/vm/install.sh
+sudo bash install.sh \
+  --public-url http://<server IP> \
+  --admins "you@unza.zm,colleague@unza.zm" \
+  --deploy-key "ssh-ed25519 AAAA... github-deploy"   # the one line in ihub_deploy.pub
+```
+
+It installs Docker Engine and Compose from Docker's signed repository; creates the `ihub` user (allowed to use Docker, no password) and the folders above; writes `/etc/ihub/*.env`, generating the PostgreSQL passwords and the sign-in secret on the server and keeping any value already there; installs the deploy command, the deploy key (forced to run it, nothing else), the data and backup timers and the firewall (the SSH port sshd uses, rate-limited, plus 80 and 443); deploys `main` (or `--ref <commit or branch>`); and loads the newest data release.
+
+**What a deploy does not change.** A deploy replaces the containers and `compose.yaml` only. The command GitHub's key runs (`ihub-deploy`), the timers, the firewall and the settings are installed by `install.sh`. After a merge that changes `deploy/vm/install.sh` or `deploy/vm/ihub-deploy`, download `install.sh` again as above and run `sudo bash install.sh` with no options: it keeps every setting, the deploy key, the data and the private files.
+
+**Moving from the native install (ADR-023).** The same command does it: it stops and removes the `ihub-api`, `ihub-web`, data and backup services and the server's own Nginx, deletes the releases, the Git clone and uv, moves `ihub.duckdb` to `/var/lib/ihub/data`, and keeps the old SQLite stores in `/var/lib/ihub/native` (root only). The existing `api.env` (SMTP, admins) is kept. Accounts start afresh in PostgreSQL: people sign in again, and `--admins` addresses become admins again.
+
+## 3. Settings
+
+```bash
+sudo nano /etc/ihub/api.env
+cd /opt/ihub/stack && sudo -u ihub docker compose up -d --force-recreate api web
+```
+
+Fill in the SMTP settings (the mailbox that sends sign-in codes). Keep `IHUB_REQUIRE_SIGN_IN` and `IHUB_REPORTING_ENABLED` the same in `api.env` and `web.env`. `IHUB_DATABASE_URL` is written by the installer; leave it as it is.
+
+## 4. Browsing the data with DBeaver
+
+PostgreSQL listens on the server's own `127.0.0.1:5432` only; reach it through SSH. In DBeaver, **New connection → PostgreSQL**:
+
+- **Main:** host `127.0.0.1`, port `5432`, database `ihub`, user `ihub_reader`, password = `IHUB_READER_PASSWORD` from `sudo cat /etc/ihub/postgres.env` (read it on the server; never paste it in chats or issues).
+- **SSH tab:** use SSH tunnel; host = the server IP, port = the SSH port, user = your admin user, authentication = public key (`~/.ssh/ihub_vm`).
+
+`ihub_reader` can read everything and change nothing (`pg_read_all_data`, read-only transactions). What is there:
+
+| Schema | Contents |
+|---|---|
+| `marts` | the research star schema (`fact_publication`, `fact_authorship`, `dim_*`, `bridge_*`), loaded from the week's data release; the release is the schema's comment |
+| `meta` | pipeline run information from the same release |
+| `auth` | users, roles, sign-in audit log (personal data: handle with care) |
+| `workspace` | saved charts and dashboards (appears when the first one is saved) |
+| `reporting` | quarterly reporting entries, assignments and the append-only audit log (only with `IHUB_REPORTING_ENABLED=true`) |
+
+Without DBeaver: `ssh -p <port> -L 5432:127.0.0.1:5432 <admin>@<server IP>`, then connect any client to `localhost:5432`.
+
+## 5. Deploys from GitHub
+
+`Deploy to VM` (`.github/workflows/deploy-vm.yml`) deploys every merge to `main` once CI has passed on it (a red CI deploys nothing), or any commit by hand (Actions → Deploy to VM → Run workflow; an older commit rolls back). It skips itself until `VM_HOST` is set. Settings, in GitHub → **Settings → Secrets and variables → Actions**:
+
+- variables: `VM_HOST` = the server IP (or domain), `VM_SSH_PORT` = the SSH port, optionally `VM_PUBLIC_URL`;
+- secrets: `VM_SSH_KEY` = the contents of `ihub_deploy` (the private key), `VM_SSH_KNOWN_HOSTS` = the output of `ssh-keyscan -p <ssh port> <server IP>`.
+
+Then delete `ihub_deploy` from your computer.
+
+### The workflows
 
 | Workflow | When it runs | What it does |
 |---|---|---|
-| `CI` (`ci.yml`) | every PR and push to `main` | ruff and pytest, plus `npm run lint` and `npm run build` for `web/`; must pass before a PR can merge |
-| `Deploy` (`deploy.yml`) | by hand; called by Pipeline when `CLOUD_RUN_ENABLED` is `true` | downloads the newest `data-*` release, builds the `api` image (`Dockerfile.api`, data built in) and the `web` image (`web/Dockerfile`), pushes both to Artifact Registry, applies `deploy/service.yaml` to `ihub-app`, checks `/healthz` and `/overview`, and writes the URL to the run summary |
-| `Deploy to VM` (`deploy-vm.yml`) | push to `main` once CI passes; by hand | streams the commit to the VM, which builds and starts its containers |
-| `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release (no deploy) |
-| `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (04:00 in Lusaka); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as `data-YYYY-MM-DD` (keeps the 5 newest), then redeploys the live commit with that data |
+| `CI` (`ci.yml`) | every PR and push to `main` | ruff and pytest (SQLite and PostgreSQL), `npm run lint`, `npm test` and `npm run build` for `web/`, shellcheck and the container deploy test (`tests/vm/stack_test.sh`); must pass before a PR can merge |
+| `Deploy to VM` (`deploy-vm.yml`) | push to `main` once CI passes; by hand | sends the commit to the server, which builds and starts its containers (below) |
+| `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as the release `data-YYYY-MM-DD` (keeps the 5 newest), then asks the server to install it (`refresh-data`) |
+| `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release |
 
-GitHub Actions signs in to Google Cloud with **Workload Identity Federation**: GitHub issues a short-lived token for each run, and Google accepts it only from this repository's `main` branch. No key or password for Google Cloud is stored anywhere, so a workflow on a student's branch cannot deploy.
-
-## Approving a deployment
-
-After a merge, the Deploy run pauses with **"Waiting for review"**. Any member of the `ihub-deployers` team (Lighton and the four students) can approve it; `mubanga-chibesa` is also listed as an individual reviewer:
-
-1. GitHub → **Actions** → the waiting **Deploy** run → **Review deployments**.
-2. Tick **production** → **Approve and deploy**.
-
-GitHub records who approved each deployment (repository → **Environments** → **production**). Weekly data refreshes use the `pipeline` environment and need no approval, because they redeploy code that is already live.
-
-To change who can approve: DataLab-UNZA organisation → **Teams** → `ihub-deployers` → add or remove members.
-
-## Where settings and secrets live
+### Where settings and secrets live
 
 | Name | Kind | Used by |
 |---|---|---|
-| `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `GCP_RUNTIME_SA` | repository **variables** (not secret) | Deploy, Pipeline |
-| `OPENALEX_MAILTO` | repository **variable** | Pipeline |
-| `OPENALEX_API_KEY`, `ORCID_CLIENT_ID`, `ORCID_CLIENT_SECRET`, `OJS_API_TOKEN` | **secrets of the `pipeline` environment** | Pipeline only |
-| `IHUB_AUTH_SECRET`, `IHUB_GOOGLE_CLIENT_SECRET`, `IHUB_SMTP_PASSWORD` | **secrets of both the `production` and `pipeline` environments** | Deploy (passed to the `api` container) |
-| `IHUB_GOOGLE_CLIENT_ID`, `IHUB_SMTP_HOST`, `IHUB_SMTP_PORT`, `IHUB_SMTP_USERNAME`, `IHUB_SMTP_FROM`, `IHUB_SMTP_SSL`, `IHUB_ALLOWED_EMAIL_DOMAIN`, `IHUB_BOOTSTRAP_ADMINS`, `IHUB_PUBLIC_URL` (optional) | repository **variables** | Deploy (passed to the `api` container) |
+| `VM_HOST`, `VM_SSH_PORT`, `VM_PUBLIC_URL` | repository **variables** | Deploy to VM, Pipeline |
+| `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` | repository **secrets** | Deploy to VM, Pipeline |
+| `OPENALEX_MAILTO`, `UNZA_STAFF_LIST_URL` | repository **variables** | Pipeline |
+| `OPENALEX_API_KEY`, `ORCID_CLIENT_ID`, `ORCID_CLIENT_SECRET`, `OJS_API_TOKEN` | **secrets of the `pipeline` environment** (runs on `main` only) | Pipeline |
+| sign-in, mail and database settings (`IHUB_*`) | `/etc/ihub/api.env`, `web.env`, `postgres.env` **on the server** (section 3) | the containers |
 
-Set them in GitHub → **Settings → Environments → pipeline** (or **production**) **→ Environment secrets** (secrets) or **Settings → Secrets and variables → Actions → Variables** (variables). Secrets live in environments rather than the repository because those environments only run on `main`: a workflow on a branch cannot read them. Every name is also in `.env.example` for local use.
+The `GCP_*` and `IHUB_*` variables and secrets still in GitHub, and its `production` environment, were used only by Cloud Run. They are kept on purpose so that Cloud Run can be brought back (ADR-025); nothing reads them now. Every name is also in `.env.example` for local use.
 
-The sign-in secrets go in **both** environments because the Deploy job runs in `production` for a merge or a manual deploy, and in `pipeline` for the weekly redeploy; a secret missing from one would be dropped from the live app on that kind of deploy. Deploy writes each sign-in value that is set into the `api` container of `deploy/service.yaml` (unset values are left out) and never prints them. `IHUB_PUBLIC_URL` defaults to the service's own address. Note that values passed this way are visible to anyone who can view the Cloud Run service in Google Cloud; Secret Manager (ADR-008) is the stronger option for later.
+### How a deploy works
 
-### Google OAuth callback
+1. The runner checks out the commit and sends `git archive <commit> | gzip` over SSH, with the commit as the SSH command. The deploy key's `authorized_keys` entry forces `/usr/local/sbin/ihub-deploy` and sets `restrict` (no shell, forwarding or terminal).
+2. `ihub-deploy` checks the commit name, unpacks the source into a private temporary folder and runs that commit's `deploy/vm/deploy.sh`. The folder is deleted when it ends, whether the deploy worked or not.
+3. `deploy.sh` builds `ihub-api:<commit>` and `ihub-web:<commit>` with iHub's own BuildKit builder, while the live containers keep serving.
+4. It installs the new `compose.yaml` and configuration (keeping the live one aside), runs `docker compose up --wait`, and waits up to `IHUB_HEALTH_TIMEOUT` seconds (300) for every container's health check.
+5. Healthy: it deletes every other `ihub-*` image and empties the build cache. Not healthy: it prints the containers' last log lines, starts the previous release again, deletes the new images, and fails, so the GitHub run is red.
 
-For Google sign-in, the OAuth client must contain the exact HTTPS callback that the API sends to Google. In Google Cloud Console → **APIs & Services** → **Credentials** → the iHub web client, add:
+## Everyday commands
 
-- **Authorized JavaScript origin:** `https://ihub-app-zvmmzc2oja-bq.a.run.app`
-- **Authorized redirect URI:** `https://ihub-app-zvmmzc2oja-bq.a.run.app/auth/google/callback`
+Run from `/opt/ihub/stack` as `sudo -u ihub docker compose ...` (shown as `dc`):
 
-Set the same base address as the GitHub repository variable `IHUB_PUBLIC_URL`. `localhost` is only for local development and cannot receive the production OAuth callback. If Cloud Run reports a different generated service URL after a future recreation, update both places together.
+| Task | Command |
+|---|---|
+| Everything at a glance | `sudo ihub-status` (live version, health, data release, private files, backup, timers, disk) |
+| What is running, and healthy | `dc ps` |
+| Which commit is live | `grep IHUB_TAG /opt/ihub/stack/.env` |
+| Logs | `dc logs -f --tail 100 api web nginx` |
+| Restart one service | `dc restart api` |
+| Stop / start everything | `dc stop` · `dc up -d --wait` |
+| Refresh the data now | `sudo systemctl start ihub-data.service` (log: `journalctl -u ihub-data`), or Actions → Pipeline → Run workflow |
+| Back up now | `sudo systemctl start ihub-backup.service` |
+| Timers | `systemctl list-timers 'ihub-*'` |
+| Images on the server | `docker image ls` |
+| Roll back | Actions → Deploy to VM → Run workflow with the older commit |
 
-The Google Cloud resources were created once with [`scripts/gcp_setup.sh`](../scripts/gcp_setup.sh), run in Cloud Shell. It is safe to re-run and prints the values of the variables above.
+A damaged image is replaced by deploying again (Run workflow, same commit): the images are rebuilt from the source. Base images (`postgres`, `nginx`, `python`, `node`) are pulled fresh at each build, so a deploy also picks up their security patches.
 
-## Sign-in (ADR-010)
+## Backups and restore
 
-Production requires sign-in. The current deployment uses an **instance-local SQLite account store** in `/tmp/ihub-auth.sqlite`, so it needs no cloud database. This is suitable for demonstrations only: every account, profile photo, email code and session disappears whenever Cloud Run stops, restarts, scales to zero or deploys a new revision. The app is limited to one instance, so users do not receive different account stores simultaneously.
+The database is the only copy of accounts, saved charts and quarterly submissions. `ihub-backup.timer` writes `/var/backups/ihub/ihub-<time>.dump` every day (checked with `pg_restore --list` before it is kept) and deletes dumps older than `IHUB_BACKUP_DAYS` (14). Copy them off the server regularly as well.
 
-Accounts are kept inside the app on purpose, with no cloud database (ADR-018). To set up sign-in:
-
-1. Add the sign-in secrets and variables in GitHub (table above). The next deploy passes them to the `api`
-   container.
-2. In the Google Cloud console, list `<service URL>/auth/google/callback` as an authorised redirect URI of the OAuth client.
-3. Leave `IHUB_PUBLIC_URL` empty (the deploy uses the `<service>-<project number>` address) or set it to the address people open.
-
-Never put the secret values in GitHub variables, the repository or workflow logs: only in environment secrets.
-
-## How to roll back
-
-- **Code (fastest):** GitHub → **Actions** → **Deploy** → **Run workflow**, put the commit you want back in **ref** (for example the previous merge on `main`), run it and approve it. The image is rebuilt from that commit with the newest data.
-- **Code (permanent):** revert the offending commit through a PR. When it merges and is approved, the previous behaviour is live again.
-- **Instant, from Cloud Shell:** send all traffic to an earlier revision:
-  ```bash
-  gcloud run revisions list --service ihub-app --region africa-south1
-  gcloud run services update-traffic ihub-app --region africa-south1 --to-revisions REVISION=100
-  ```
-  The next deploy sends traffic to the newest revision again.
-- **Data:** delete the newest `data-*` release (GitHub → **Releases**), then run **Deploy** by hand to rebuild with the previous release.
-
-## How to check costs
-
-The expected cost is $0: the app scales to zero when nobody is using it, and its usage falls within Cloud Run's free tier (about 50 instance-hours a month at 1 vCPU).
-
-- **Budget alert:** "iHub monthly budget", $5 a month on this project, emails the billing administrators at 10%, 50% and 100% of actual spend and at 100% of forecast spend. It counts costs before credits, so it reports real usage even while trial credit is paying.
-- **Look at spend:** [Billing reports](https://console.cloud.google.com/billing/01AAD0-7EDB2F-48669E/reports?authuser=lighton.phiri@unza.ac.zm), filtered to project `ihub-data-analytics-platform`.
-- **Look at usage:** Cloud Run → `ihub-app` → **Metrics** (instance count, billable instance time).
-- **What keeps it free:** at most one instance, and the instance stops about 15 minutes after the last request. Next.js keeps no connection open between requests, so open browser tabs do not keep the instance running. The instance has two containers of 1 vCPU each (2 vCPU in total), so the free tier covers about 25 instance-hours a month of active use.
-- **Stop all spending at once:** `gcloud run services delete ihub-app --region africa-south1` in Cloud Shell. The next Deploy run recreates it.
-
-### Trial end: action needed before February 8, 2027
-
-The billing account began as a Google Cloud Free Trial ($300 credit, no automatic charges). On **February 8, 2027** the trial ends and the billing account closes unless it is **upgraded to a paid account** (Google Cloud console → **Billing** → **Upgrade**). Upgrade before that date, or the app stops. After the upgrade the free tier still applies, and the budget alert keeps reporting any charge.
-
-## Running locally
+To restore a dump (replaces the current data):
 
 ```bash
-uv run python -m ihub.ingest                          # creates data/ihub.duckdb
-uv run uvicorn ihub.api.app:app --port 8000           # research API
-cd web && npm install && npm run dev                  # http://localhost:3000
-# With sign-in: fill the IHUB_* sign-in values in .env first; see web/README.md
+cd /opt/ihub/stack
+sudo -u ihub docker compose stop api web
+sudo cat /var/backups/ihub/ihub-<time>.dump |
+  sudo -u ihub docker compose exec -T postgres sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+sudo -u ihub docker compose start api web
 ```
 
-To test the two containers together, as Cloud Run runs them:
+`ihub.duckdb` and the `marts` schema need no backup: they come from the data releases.
+
+## HTTPS and Google sign-in
+
+Sign-in cookies are marked Secure only over HTTPS, and Google sign-in needs it, so move to HTTPS before real use. It needs a domain name pointing at the server, and a certificate mounted into the `nginx` container with a `listen 443 ssl` server in `deploy/vm/nginx/ihub.conf`; this is a follow-up change. Until then, sign-in by emailed code works over HTTP.
+
+## Private files
+
+The staff roster and the anonymised student extracts are personal data. They are allowed on this server only, under the Data Protection Act, 2021 ([ADR-009](decisions/ADR-009-user-store-and-staff-data.md), [ADR-022](decisions/ADR-022-student-records-dashboard.md)), and they live in **one place only**:
+
+| File | On the server |
+|---|---|
+| staff roster | `/var/lib/ihub/private/staff_roster.csv` |
+| student extracts | `/var/lib/ihub/private/students/*.xlsx` |
+
+Nothing automatic touches this folder: deploys, rollbacks, the data refresh and the backup leave it exactly as it is, and CI proves it on every change (`tests/vm/stack_test.sh`, check 8). Never put these files under `/opt/ihub`: the deploy and the installer replace what is there.
+
+To add or replace them, from your own computer:
 
 ```bash
-docker build --file Dockerfile.api -t ihub-api .
-docker build -t ihub-web web
-docker run -d --rm --name ihub-api --network host ihub-api
-docker run -d --rm --name ihub-web --network host ihub-web   # http://localhost:8080
-curl localhost:8080/healthz
-docker stop ihub-web ihub-api
+ssh -p <ssh port> <admin user>@<server IP> 'mkdir -m 700 upload'
+scp -P <ssh port> <the extracts>.xlsx <admin user>@<server IP>:upload/
+ssh -p <ssh port> <admin user>@<server IP>
+sudo install -o 10001 -g 10001 -m 600 ~/upload/*.xlsx /var/lib/ihub/private/students/
+shred -u ~/upload/* && rmdir ~/upload                       # no copy left in your home folder
+cd /opt/ihub/stack && sudo -u ihub docker compose restart api
 ```
 
-## The service (`deploy/service.yaml`)
-
-One Cloud Run service, `ihub-app`, with two containers in each instance ([ADR-007](decisions/ADR-007-nextjs-only-front-end.md)):
-
-| Container | Image | Port | Role |
-|---|---|---|---|
-| `web` | `ihub/web` (`web/Dockerfile`) | 8080, receives all traffic | Next.js front end; calls the API at `http://127.0.0.1:8000` from the server only |
-| `api` | `ihub/api` (`Dockerfile.api`) | 8000, localhost only | FastAPI research API over the DuckDB file built into the image |
-
-The service explicitly uses Cloud Run ingress `all` and unauthenticated invocation, so its generated `run.app` URL is reachable by users and by the deployment health check.
-
-`web` starts once `api` passes its startup probe (`/api/health`). The API is never reachable from the internet. The design-only screen index redirects to `/overview` in production; `IHUB_SHOW_PREVIEWS=true` shows it locally.
+Owner `10001` is the user the `api` container runs as: a file it cannot read makes the student dashboard show its sample charts, as if the data were missing. Never paste their contents into an issue, a chat or a workflow log.

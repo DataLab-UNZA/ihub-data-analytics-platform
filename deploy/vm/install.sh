@@ -10,12 +10,14 @@
 #   --public-url <url>          IHUB_PUBLIC_URL, written to /etc/ihub/api.env if empty there
 #   --admins <emails>           IHUB_BOOTSTRAP_ADMINS, likewise (comma-separated)
 #   --deploy-key "<ssh public key>"
-#                               lets GitHub's Deploy to VM workflow sign in as ihub; the key
-#                               can run /usr/local/sbin/ihub-deploy and nothing else
+#                               lets GitHub (Deploy to VM, and the Pipeline's data refresh)
+#                               sign in as ihub; the key can run /usr/local/sbin/ihub-deploy
+#                               and nothing else
 #
 # It installs Docker Engine from Docker's own repository; creates the ihub user (allowed to
 # run Docker) and its folders; writes /etc/ihub/*.env without overwriting them, generating
 # the database passwords and the sign-in secret on this server; installs the deploy command,
+# the status command (sudo ihub-status), a map of the server in /opt/ihub/README.md,
 # the data-refresh and backup timers and the firewall rules; then deploys --ref. No source
 # code is kept: each deploy unpacks a commit into a temporary folder, builds the images and
 # deletes the folder. Secrets such as the SMTP password are typed into /etc/ihub/api.env
@@ -32,6 +34,7 @@ readonly BACKUP_DIR=/var/backups/ihub
 readonly CONF_DIR=/etc/ihub
 readonly APP_UID=10001 # the api image's user (Dockerfile.api)
 readonly DEPLOY_CMD=/usr/local/sbin/ihub-deploy
+readonly STATUS_CMD=/usr/local/bin/ihub-status
 
 log() { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -225,18 +228,33 @@ ensure_setting "$web" IHUB_REQUIRE_SIGN_IN "$(setting "$api" IHUB_REQUIRE_SIGN_I
 ensure_setting "$web" IHUB_REPORTING_ENABLED "$(setting "$api" IHUB_REPORTING_ENABLED)"
 ensure_setting "$web" IHUB_SHOW_PREVIEWS false
 
-# --- 5. Deploy command, timers, firewall ------------------------------------------------------
-log "The deploy command ($DEPLOY_CMD)"
+# --- 5. Deploy and status commands, server map, timers, firewall --------------------------------
+log "The deploy command ($DEPLOY_CMD), the status command ($STATUS_CMD) and the server map"
 resolved="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github.sha' \
   "https://api.github.com/repos/$REPO_SLUG/commits/$ref")" || die "no commit, tag or branch called $ref on GitHub"
 [[ $resolved =~ ^[0-9a-f]{40}$ ]] || die "GitHub did not return a commit for $ref"
 sha=$resolved
 note "$ref is ${sha:0:12}"
-tmp_cmd="$(mktemp)"
-curl -fsSL --retry 3 -o "$tmp_cmd" "https://raw.githubusercontent.com/$REPO_SLUG/$sha/deploy/vm/ihub-deploy"
-head -n 1 "$tmp_cmd" | grep -q '^#!/usr/bin/env bash' || die "the downloaded deploy command is not a script"
-install -o root -g root -m 755 "$tmp_cmd" "$DEPLOY_CMD"
-rm -f "$tmp_cmd"
+fetch() { # fetch <file in deploy/vm> <destination> <mode>: from the same commit as the deploy
+  local tmp
+  tmp="$(mktemp)"
+  curl -fsSL --retry 3 -o "$tmp" "https://raw.githubusercontent.com/$REPO_SLUG/$sha/deploy/vm/$1" ||
+    die "could not download deploy/vm/$1"
+  if [[ $3 == 755 ]]; then
+    head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash' || die "the downloaded $1 is not a script"
+  fi
+  install -o root -g root -m "$3" "$tmp" "$2"
+  rm -f "$tmp"
+}
+fetch ihub-deploy "$DEPLOY_CMD" 755
+fetch ihub-status "$STATUS_CMD" 755
+fetch SERVER_README.md "$HOME_DIR/README.md" 644
+# A line in the login message, so whoever signs in knows where to look.
+cat >/etc/update-motd.d/90-ihub <<'MOTD'
+#!/bin/sh
+printf '\niHub server: "sudo ihub-status" shows what is running; the map is /opt/ihub/README.md\n'
+MOTD
+chmod 755 /etc/update-motd.d/90-ihub
 
 if [[ -n $deploy_key ]]; then
   log "GitHub deploy key (can only run $DEPLOY_CMD)"
@@ -258,11 +276,11 @@ if [[ -n $deploy_key ]]; then
   fi
 fi
 
-log "Timers: data refresh (Mondays 05:00 UTC) and database backup (daily 01:30 UTC)"
-job_unit() { # job_unit <name> <service> <description>
+log "Timers: data refresh (daily 05:00 UTC) and database backup (daily 01:30 UTC)"
+job_unit() { # job_unit <name> <description> <command>
   cat >"/etc/systemd/system/ihub-$1.service" <<UNIT
 [Unit]
-Description=$3
+Description=$2
 Requires=docker.service
 After=docker.service
 
@@ -271,19 +289,23 @@ Type=oneshot
 User=ihub
 Group=ihub
 WorkingDirectory=$STACK_DIR
-ExecStart=/usr/bin/docker compose --project-name ihub --project-directory $STACK_DIR -f $STACK_DIR/compose.yaml --profile jobs run --rm --no-TTY $2
+ExecStart=$3
 UNIT
 }
-job_unit data warehouse "iHub research data refresh (newest release, loaded into PostgreSQL)"
-job_unit backup backup "iHub PostgreSQL backup"
+# The data refresh is the same command GitHub's Pipeline runs: it waits for a deploy.
+job_unit data "iHub research data refresh (newest release, loaded into PostgreSQL)" \
+  "$DEPLOY_CMD refresh-data"
+job_unit backup "iHub PostgreSQL backup" \
+  "/usr/bin/docker compose --project-name ihub --project-directory $STACK_DIR -f $STACK_DIR/compose.yaml --profile jobs run --rm --no-TTY backup"
 cat >/etc/systemd/system/ihub-data.timer <<'UNIT'
-# Mondays 05:00 UTC (07:00 in Lusaka), three hours after the pipeline publishes the week's
-# release. Runs late after a shutdown.
+# Daily at 05:00 UTC (07:00 in Lusaka): a backup for the Pipeline, which asks for a refresh
+# as soon as it has published the week's release. With nothing new it changes nothing.
+# Runs late after a shutdown.
 [Unit]
-Description=Weekly iHub research data refresh
+Description=Daily iHub research data refresh (backup for the Pipeline's own request)
 
 [Timer]
-OnCalendar=Mon *-*-* 05:00:00 UTC
+OnCalendar=*-*-* 05:00:00 UTC
 Persistent=true
 RandomizedDelaySec=10min
 
@@ -337,5 +359,5 @@ cat <<DONE
 iHub is running in containers. Still to do, by a person on this server:
   1. sudo nano $CONF_DIR/api.env   (SMTP settings for sign-in codes; Google sign-in once HTTPS is on)
   2. cd $STACK_DIR && sudo -u ihub docker compose up -d --force-recreate api web
-See docs/DEPLOYMENT_VM.md for DBeaver, HTTPS, deploys from GitHub and backups.
+See docs/DEPLOYMENT.md for DBeaver, HTTPS, deploys from GitHub and backups.
 DONE

@@ -1,0 +1,46 @@
+# The iHub server
+
+This server runs the iHub Data Analytics Platform in Docker containers. Everything about it is in
+`docs/DEPLOYMENT.md` on GitHub: https://github.com/DataLab-UNZA/ihub-data-analytics-platform
+
+**See what is happening:** `sudo ihub-status` (live version, container health, data, private
+files, backups, timers, disk).
+
+## Where everything is
+
+| Folder or file | What it holds | Who changes it |
+|---|---|---|
+| `/opt/ihub/README.md` | this map | `install.sh` |
+| `/opt/ihub/stack` | the live `compose.yaml`, Nginx and PostgreSQL configuration, and `.env` naming the live commit | each deploy |
+| `/etc/ihub/api.env`, `web.env`, `postgres.env` | settings and secrets (SMTP, sign-in secret, database passwords) | a person, with `sudo nano` |
+| `/var/lib/ihub/data` | the research data file `ihub.duckdb` (and `.previous`, `.release`) | the data refresh |
+| `/var/lib/ihub/private` | personal data: `staff_roster.csv` and `students/*.xlsx` (owner 10001, mode 600) | a person only; nothing automatic touches it |
+| `/var/backups/ihub` | daily database dumps, 14 days kept | the backup timer |
+| Docker volume `ihub_pgdata` | PostgreSQL's data (accounts, saved dashboards, reporting, research marts) | the app |
+| `/usr/local/sbin/ihub-deploy` | the only command GitHub's key may run: deploy a commit, or `refresh-data` | `install.sh` |
+| `/usr/local/bin/ihub-status` | the status screen | `install.sh` |
+
+No source code is kept here: each deploy unpacks one commit into a temporary folder, builds the
+images and deletes the folder.
+
+## What runs by itself
+
+| When | What |
+|---|---|
+| every merge to `main`, once the checks pass | GitHub sends the new version here; it is built, started, and undone if it is not healthy |
+| after the weekly Pipeline workflow on GitHub | GitHub asks this server to install the new data release |
+| daily 01:30 UTC | `ihub-backup.timer`: database backup |
+| daily 05:00 UTC | `ihub-data.timer`: data refresh, in case GitHub's request failed |
+
+## Everyday commands
+
+Run from `/opt/ihub/stack`; `dc` means `sudo -u ihub docker compose`.
+
+| Task | Command |
+|---|---|
+| Status | `sudo ihub-status` |
+| Logs | `dc logs -f --tail 100 api web nginx` |
+| Restart the API (after adding private files) | `dc restart api` |
+| Refresh the data now | `sudo systemctl start ihub-data.service` |
+| Back up now | `sudo systemctl start ihub-backup.service` |
+| Roll back | on GitHub: Actions → Deploy to VM → Run workflow, with an older commit |
