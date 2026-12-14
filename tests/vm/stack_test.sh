@@ -4,7 +4,8 @@
 #
 # It sends the working tree to deploy/vm/ihub-deploy exactly as GitHub does (a .tar.gz on
 # standard input), with the server's folders replaced by a temporary folder, and checks:
-#   1. the stack starts healthy behind Nginx and serves the sign-in page and the mart;
+#   1. the stack starts healthy behind Nginx, serves the sign-in page and the mart, and the
+#      deploy reports the private files the api can read;
 #   2. no source code is left behind, and only the deployed commit's images remain;
 #   3. the app's data is in PostgreSQL, the DBeaver login can read it and change nothing;
 #   4. the research mart loads into PostgreSQL from inside the api image;
@@ -86,7 +87,7 @@ sha_a=$(printf 'a%.0s' {1..40})
 sha_b=$(printf 'b%.0s' {1..40})
 
 # --- 1. First deploy -------------------------------------------------------------------------
-deploy "$sha_a"
+deploy "$sha_a" | tee "$work/first.log"
 curl -fsS "$BASE/nginx-health" >/dev/null || fail "Nginx does not answer"
 health=$(curl -fsS "$BASE/healthz")
 [[ $(jq -r .status <<<"$health") == ok && $(jq -r .mart_available <<<"$health") == true ]] ||
@@ -96,6 +97,11 @@ pass "the stack is healthy behind Nginx and the mart is readable"
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/health") != 200 ]] ||
   fail "the API is reachable from outside the stack"
 pass "only the web app is public"
+for expected in "student extracts: 1 of 1 readable" "staff roster: readable"; do
+  grep -q "$expected" "$work/first.log" || fail "the deploy did not report: $expected"
+done
+! grep -q "stack-test.xlsx" "$work/first.log" || fail "the deploy printed a private file's name"
+pass "the deploy reports the private files the api can read, by count only"
 
 # --- 2. No source code left, only this release's images ----------------------------------------
 [[ -z $(ls -A "$SRC_TMP") ]] || fail "source code was left in $SRC_TMP: $(ls "$SRC_TMP")"
