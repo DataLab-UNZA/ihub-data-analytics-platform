@@ -1,7 +1,6 @@
-# Image for the iHub Next.js front end, the only public container of the Cloud Run
-# service. It calls the research API sidecar on localhost (IHUB_API_URL) from the
-# server only. Built from the web/ directory by .github/workflows/deploy.yml.
-# See docs/DEPLOYMENT.md and ADR-007.
+# Image for the iHub Next.js front end: the `web` container of deploy/vm/compose.yaml, behind
+# Nginx. It calls the research API inside the stack (IHUB_API_URL) from the server only.
+# Built from the web/ directory by deploy/vm/deploy.sh. See docs/DEPLOYMENT.md and ADR-024.
 ARG NODE_VERSION=20-slim
 
 # 1. Install dependencies exactly as locked.

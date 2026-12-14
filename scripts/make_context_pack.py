@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 #: Folders whose subfolders are listed in the folder tree without their files: the recorded
 #: responses would only fill the pack, the dbt models have a section of their own, and the
 #: Next.js app (web/) is documented in web/README.md. The ADRs in docs/decisions/ are named
-#: where CLAUDE.md cites them; the server files are described in docs/DEPLOYMENT_VM.md.
+#: where CLAUDE.md cites them; the server files are described in docs/DEPLOYMENT.md.
 COLLAPSED_FOLDERS = ("tests/fixtures/", "transform/models/", "web/", "docs/", "deploy/")
 MAX_CHARS = 44_000  # about 10,350 tokens: leaves most of a free chat for the work itself
 #: Interfaces never shortened to fit MAX_CHARS: every connector and every route uses them.
@@ -280,11 +280,12 @@ def open_issues(issues_json: Path | None) -> str:
 
 def deployment_summary() -> str:
     text = _read("docs/DEPLOYMENT.md")
-    # The VM is the live host (ADR-024): keep the note that says so and the workflow table;
-    # Cloud Run's approval steps are in docs/DEPLOYMENT.md for the rare manual deploy.
+    # The opening paragraph and the diagram of how a change and the data reach the server;
+    # the server's set-up and commands stay in docs/DEPLOYMENT.md.
     intro = text.split("\n## ", 1)[0].split("\n", 1)[-1].strip()
-    note = "\n".join(line for line in intro.splitlines() if line.startswith(">"))
-    return "\n\n".join(part for part in (note, section(text, "How it works")) if part)
+    paragraph = intro.split("\n\n", 1)[0]
+    diagram = re.search(r"^```\n.*?^```$", intro, flags=re.S | re.M)
+    return "\n\n".join(part for part in (paragraph, diagram.group(0) if diagram else "") if part)
 
 
 def build(issues_json: Path | None = None) -> str:

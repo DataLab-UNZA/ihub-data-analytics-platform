@@ -26,7 +26,7 @@ def test_research_routes_need_a_signed_in_user(insights_db: Path, tmp_path: Path
     anonymous = TestClient(
         create_app(lambda: insights_db, auth_service=lambda: h.service, require_sign_in=True)
     )
-    assert anonymous.get("/api/health").status_code == 200  # Cloud Run's probes
+    assert anonymous.get("/api/health").status_code == 200  # the container health check
     for path in ("/api/overview", "/api/publications", "/api/filters", "/api/coverage"):
         assert anonymous.get(path).status_code == 401, path
 

@@ -50,7 +50,7 @@ def build_router(
 ) -> APIRouter:
     """Create the router; ``database_path`` is called per request so tests can swap the file.
 
-    ``/api/health`` is always public (Cloud Run's probes call it). ``read`` dependencies
+    ``/api/health`` is always public (the container health check calls it). ``read`` dependencies
     guard every data route and ``export`` the CSV export as well (ADR-010): the app passes
     ``require(research:read)`` and ``require(research:export)`` when sign-in is required.
     """

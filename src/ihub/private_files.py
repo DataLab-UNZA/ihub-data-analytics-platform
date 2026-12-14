@@ -1,7 +1,7 @@
 """Whether the app can read its private files: the student extracts and the staff roster.
 
 These files are copied to the server by hand and live outside every image and release
-(docs/DEPLOYMENT_VM.md, "Private files"). A file the app cannot read looks exactly like a
+(docs/DEPLOYMENT.md, "Private files"). A file the app cannot read looks exactly like a
 missing one (the student dashboard shows its sample charts), so the deploy and ``ihub-status``
 run ``python -m ihub.private_files`` inside the api container and print what it says.
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from ihub.settings import Settings, get_settings
 
 #: How to fix a file the app cannot read, on the server (the api container runs as 10001).
-FIX = "run: sudo chown 10001:10001 <file> && sudo chmod 600 <file> (docs/DEPLOYMENT_VM.md)"
+FIX = "run: sudo chown 10001:10001 <file> && sudo chmod 600 <file> (docs/DEPLOYMENT.md)"
 
 
 def _readable(path: Path) -> bool:

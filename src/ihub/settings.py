@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     ihub_database_url: SecretStr | None = None
     ihub_auth_db_path: Path = Path("data/auth.sqlite")
     # Explicitly allow the SQLite account store in production when IHUB_DATABASE_URL is not
-    # set. It is for demonstrations only: Cloud Run can erase it at any restart.
+    # set. It is for demonstrations only: a new container starts with no accounts.
     ihub_allow_ephemeral_auth: bool = False
     # Saved charts and dashboards (ihub.workspace)
     ihub_workspace_db_path: Path = Path("data/workspace.sqlite")

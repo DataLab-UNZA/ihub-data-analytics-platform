@@ -40,7 +40,7 @@ echo "1. Signed-out visitors"
 check "/overview redirects to sign-in" "$(loc $W/overview)" "$W/login"
 check "/publications keeps its return path" "$(loc "$W/publications?q=malaria")" "$W/login?next=%2Fpublications%3Fq%3Dmalaria"
 check "API research route needs a token" "$(status $A/api/overview)" "401"
-check "API health stays public (Cloud Run probe)" "$(status $A/api/health)" "200"
+check "API health stays public (container health check)" "$(status $A/api/health)" "200"
 check "/healthz stays public" "$(status $W/healthz)" "200"
 LOGIN=$(curl -s $W/login)
 has "sign-in page offers Google" "$LOGIN" "Sign in with Google"

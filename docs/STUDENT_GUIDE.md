@@ -12,7 +12,7 @@ Tick each step only when its **Done when** is true.
 
 ### Step 1. Accept your GitHub invitation
 
-Open https://github.com/orgs/DataLab-UNZA/invitation while signed in to your own GitHub account and accept it. This makes you a member of the `ihub-deployers` team: you can push branches, open and merge pull requests, and approve deployments.
+Open https://github.com/orgs/DataLab-UNZA/invitation while signed in to your own GitHub account and accept it. This makes you a member of the `ihub-deployers` team: you can push branches and open and merge pull requests.
 
 **Done when:** https://github.com/orgs/DataLab-UNZA/teams/ihub-deployers/members lists you.
 
@@ -82,16 +82,15 @@ Follow the workflow in Part 2 from start to finish: branch, work with Claude (Pr
 
 **Done when:** your pull request is merged and the issue is closed.
 
-### Step 7. Approve a deployment
+### Step 7. Watch your change go live
 
-Practise the approval even if your change did not deploy anything:
+After your pull request is merged:
 
-1. GitHub → **Actions** → **Deploy** → **Run workflow** → leave **ref** empty → **Run workflow**. This redeploys what is already live, so it is safe.
-2. Open the new run. It shows **Waiting for review**.
-3. **Review deployments** → tick **production** → **Approve and deploy**.
-4. Wait for the run to turn green, then open https://ihub-app-197899767407.africa-south1.run.app.
+1. GitHub → **Actions**. First **CI** runs on `main`; when it is green, **Deploy to VM** starts by itself.
+2. Open the **Deploy to VM** run and wait for it to turn green (about 10 minutes: the server builds the app).
+3. Open http://102.210.96.160 and check your change.
 
-**Done when:** the run is green and the app opens. If two of you are practising together, let one start the run and the other approve it.
+**Done when:** the run is green and your change is on the live app.
 
 When all seven steps are done, tell Lighton.
 
@@ -171,11 +170,10 @@ Ready-made prompts are in [`STUDENT_PROMPTS.md`](STUDENT_PROMPTS.md).
 
 ## Part 5: How deployment works for you
 
-- The app is live at https://ihub-app-197899767407.africa-south1.run.app (Google Cloud Run). You never need Google Cloud access.
-- **A merge that changes the app** (code, Dockerfile, settings) starts the **Deploy** workflow, which pauses with **Waiting for review**. Any member of `ihub-deployers` (Lighton and the four of you) approves it: **Actions → the waiting Deploy run → Review deployments → production → Approve and deploy**. You may approve your own.
-- **A merge that only changes documentation or tests** does not start a deploy, because nothing in the app changed.
-- **Before approving, check:** CI on the merge is green, the pull request was reviewed, and you know what is being deployed. After approving, open the app and check that it works.
-- **If a deploy breaks the app,** tell the team at once. Rolling back is in [`DEPLOYMENT.md`](DEPLOYMENT.md#how-to-roll-back): run Deploy by hand with the previous good commit in **ref**.
+- The app is live at http://102.210.96.160, on an Ubuntu server provided for the project. You never need to sign in to the server to deploy.
+- **Every merge to `main`** goes live by itself: once **CI** passes on `main`, **Deploy to VM** sends that commit to the server, which builds it and switches over. If the new version is not healthy, the server keeps the previous one and the run turns red.
+- **Before merging, check:** CI on the pull request is green, a teammate reviewed it, and you know what it changes. After it goes live, open the app and check that it works.
+- **If a deploy breaks the app,** tell the team at once. To roll back: **Actions → Deploy to VM → Run workflow**, with the previous good commit in **ref** (see [`DEPLOYMENT.md`](DEPLOYMENT.md#everyday-commands)).
 - The data is refreshed every Monday at 04:00 Lusaka time by the **Pipeline** workflow. It needs no approval.
 
 ---
@@ -224,4 +222,4 @@ The people on the project are listed in [`CONTRIBUTORS.md`](../CONTRIBUTORS.md).
 | protect a route by role | `require(Permission...)` from `src/ihub/auth/api.py`; roles in `src/ihub/auth/rbac.py` |
 | add a test | `tests/` (tests never call live APIs; use recorded responses) |
 | understand a design decision | [`decisions/`](decisions/) |
-| deploy, roll back or check costs | [`DEPLOYMENT.md`](DEPLOYMENT.md) |
+| deploy or roll back | [`DEPLOYMENT.md`](DEPLOYMENT.md) |

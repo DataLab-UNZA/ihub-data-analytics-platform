@@ -125,7 +125,7 @@ fi
 rm -rf "$STACK_DIR.previous"
 note "every container is healthy"
 
-# The private files are copied by hand and never touched by a deploy (docs/DEPLOYMENT_VM.md).
+# The private files are copied by hand and never touched by a deploy (docs/DEPLOYMENT.md).
 # A file the api cannot read looks like a missing one, so say what it can read: counts only,
 # never a name, because this output is the GitHub run's log. "warning:" lines also become
 # warnings on the run's summary page. A warning never fails the deploy.

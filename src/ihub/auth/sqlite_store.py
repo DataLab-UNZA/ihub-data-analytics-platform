@@ -1,8 +1,8 @@
 """SQLite implementation of the authentication store, for tests and local development.
 
-Not for production on Cloud Run, where the disk is temporary (ADR-009, ADR-010): the
-factory refuses it there. Each call opens its own connection, so the store is safe to use
-from FastAPI's thread pool.
+Not for production, where accounts belong in PostgreSQL (ADR-024): the factory refuses it
+there unless ``IHUB_ALLOW_EPHEMERAL_AUTH`` is set. Each call opens its own connection, so
+the store is safe to use from FastAPI's thread pool.
 """
 
 from __future__ import annotations

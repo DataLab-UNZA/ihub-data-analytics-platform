@@ -1,12 +1,9 @@
 /** Server-side data for the quarterly reporting pages (ADR-019). */
 import { ApiError, apiGet } from '@/lib/api';
 
-/**
- * True where this deployment offers quarterly reporting. Never on Cloud Run (which sets
- * K_SERVICE): the API refuses to start reporting there (ADR-019).
- */
+/** True where this deployment offers quarterly reporting (ADR-019). */
 export function reportingEnabled() {
-  return process.env.IHUB_REPORTING_ENABLED === 'true' && !process.env.K_SERVICE;
+  return process.env.IHUB_REPORTING_ENABLED === 'true';
 }
 
 /**

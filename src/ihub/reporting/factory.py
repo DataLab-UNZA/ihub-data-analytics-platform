@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import logging
-import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 
 from ihub.auth.service import AuthService
@@ -13,9 +11,7 @@ from ihub.reporting.models import Unit
 from ihub.reporting.service import ReportingService, UnitDirectory
 from ihub.reporting.suggestions import mart_publication_finder
 from ihub.settings import Settings
-from ihub.storage import is_durable, reporting_store
-
-logger = logging.getLogger(__name__)
+from ihub.storage import reporting_store
 
 
 def mart_units(database_path: Callable[[], Path], school_name: str) -> UnitDirectory:
@@ -35,21 +31,9 @@ def build_reporting_service(
     settings: Settings,
     database_path: Callable[[], Path],
     auth_service: Callable[[], AuthService],
-    environ: Mapping[str, str] = os.environ,
 ) -> ReportingService | None:
-    """The service, or None when reporting is switched off (the default).
-
-    Without PostgreSQL it never starts on Cloud Run, even when switched on: the disk there
-    is temporary, so submitted records would be lost (ADR-019). Cloud Run sets ``K_SERVICE``
-    in every container.
-    """
+    """The service, or None when reporting is switched off (the default)."""
     if not settings.ihub_reporting_enabled:
-        return None
-    if "K_SERVICE" in environ and not is_durable(settings):
-        logger.error(
-            "IHUB_REPORTING_ENABLED is set, but quarterly reporting does not start on Cloud "
-            "Run: its disk is temporary and records would be lost (ADR-019)."
-        )
         return None
 
     def name_of(user_id: str) -> str | None:

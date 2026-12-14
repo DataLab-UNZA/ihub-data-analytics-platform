@@ -35,7 +35,7 @@ flowchart LR
     end
 
     REL[GitHub Release<br/>ihub.duckdb]
-    APP[Next.js front end + FastAPI research API<br/>Google Cloud Run]
+    APP[Next.js front end + FastAPI research API<br/>Ubuntu server, Docker containers]
 
     OA --> C
     OR --> C
@@ -47,7 +47,7 @@ flowchart LR
 
 - **Connectors** (Python) fetch data and store it unchanged in the `raw` schema.
 - **dbt** models clean it (`staging`), match and de-duplicate across sources (`intermediate`), then build the research star schema (`marts`).
-- The pipeline publishes the resulting DuckDB file as a GitHub Release asset. The API image includes that file; the Next.js front end (`web/`) calls the API from the server, and both run as one Cloud Run service ([ADR-007](docs/decisions/ADR-007-nextjs-only-front-end.md)).
+- The pipeline publishes the resulting DuckDB file as a GitHub Release asset. The server downloads that file and the API reads it; the Next.js front end (`web/`) calls the API from the server, behind Nginx, with PostgreSQL for the app's own data ([ADR-024](docs/decisions/ADR-024-containers-and-postgresql-on-the-vm.md)).
 - Staff sign in with Google or an email code; the API issues tokens and checks permissions by role ([ADR-010](docs/decisions/ADR-010-token-authentication-and-rbac.md)).
 
 Design decisions are recorded in [`docs/decisions/`](docs/decisions/).
@@ -62,7 +62,7 @@ src/ihub/mart/            read-only query functions used by the API
 src/ihub/api/             FastAPI research API (routes call ihub.mart, no SQL)
 src/ihub/auth/            sign-in (Google, email code), tokens and role-based access
 web/                      Next.js front end (see web/README.md)
-deploy/service.yaml       Cloud Run service: web + api containers
+deploy/vm/                the server: Compose stack, Nginx, installer and deploy scripts
 transform/                dbt project: staging, intermediate, marts, seeds
 tests/                    pytest tests
 docs/decisions/           architecture decision records (ADRs)
@@ -164,7 +164,7 @@ uv run python -c "import duckdb; print(duckdb.connect('data/try.duckdb').sql(
 
 ## Deployment
 
-The app is live at **https://ihub-app-197899767407.africa-south1.run.app** (Google Cloud Run, Johannesburg). Every merge to `main` that changes the app deploys automatically once a member of the `ihub-deployers` team approves it in GitHub Actions, and a weekly pipeline refreshes the data. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for how it works, how to roll back and how to check costs.
+The app runs on an Ubuntu server provided for the project, at **http://102.210.96.160**. Every merge to `main` goes live there by itself once CI has passed, and a weekly pipeline refreshes the data. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for how it works, how to roll back and where the private files go.
 
 ## Contributing
 

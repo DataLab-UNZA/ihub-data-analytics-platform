@@ -337,5 +337,5 @@ cat <<DONE
 iHub is running in containers. Still to do, by a person on this server:
   1. sudo nano $CONF_DIR/api.env   (SMTP settings for sign-in codes; Google sign-in once HTTPS is on)
   2. cd $STACK_DIR && sudo -u ihub docker compose up -d --force-recreate api web
-See docs/DEPLOYMENT_VM.md for DBeaver, HTTPS, deploys from GitHub and backups.
+See docs/DEPLOYMENT.md for DBeaver, HTTPS, deploys from GitHub and backups.
 DONE
