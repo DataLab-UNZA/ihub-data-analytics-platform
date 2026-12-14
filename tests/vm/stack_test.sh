@@ -9,7 +9,8 @@
 #   3. the app's data is in PostgreSQL, the DBeaver login can read it and change nothing;
 #   4. the research mart loads into PostgreSQL from inside the api image;
 #   5. the backup job writes a dump pg_restore can read;
-#   6. a release that does not become healthy is undone and the previous one keeps running.
+#   6. a release that does not become healthy is undone and the previous one keeps running;
+#   7. the private files (student extracts, staff roster) are exactly as they were before.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -49,6 +50,13 @@ running_tag() { compose ps --format '{{.Image}}' api | sed 's/^ihub-api://'; }
 
 mkdir -p "$IHUB_CONF_DIR" "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private/students" "$IHUB_BACKUP_DIR" "$SRC_TMP"
 chmod 777 "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private" "$IHUB_BACKUP_DIR"
+# Stand-ins for the private files (never real ones): deploys, data loads, backups and rollbacks
+# must leave them exactly as they are.
+printf 'synthetic student extract\n' >"$IHUB_DATA_DIR/private/students/stack-test.xlsx"
+printf 'name,email\n' >"$IHUB_DATA_DIR/private/staff_roster.csv"
+chmod 644 "$IHUB_DATA_DIR/private/students/stack-test.xlsx" "$IHUB_DATA_DIR/private/staff_roster.csv"
+private_files() { (cd "$IHUB_DATA_DIR/private" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+private_before=$(private_files)
 pg_password=$(openssl rand -hex 16)
 reader_password=$(openssl rand -hex 16)
 cat >"$IHUB_CONF_DIR/postgres.env" <<ENV
@@ -137,5 +145,10 @@ compose up --detach --wait --wait-timeout 300 >/dev/null
 [[ -z $(ls -A "$SRC_TMP") ]] || fail "the failed deploy left source code behind"
 curl -fsS "$BASE/healthz" >/dev/null || fail "the previous release is not serving"
 pass "an unhealthy release is undone, its images removed, and the previous one serves"
+
+# --- 7. Private files untouched -------------------------------------------------------------
+[[ $(private_files) == "$private_before" ]] ||
+  fail "the private files changed during deploys, the data load, the backup or the rollback"
+pass "the private files are exactly as they were before"
 
 printf '\nAll container deploy checks passed.\n'

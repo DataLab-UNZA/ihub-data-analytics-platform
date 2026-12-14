@@ -141,4 +141,24 @@ Sign-in cookies are marked Secure only over HTTPS, and Google sign-in needs it, 
 
 ## Private files
 
-The staff roster (`/var/lib/ihub/private/staff_roster.csv`) and student extracts (`/var/lib/ihub/private/students/*.xlsx`) work on this server, but copy them only after UNZA confirms their use under the Data Protection Act, 2021 ([ADR-009](decisions/ADR-009-user-store-and-staff-data.md), [ADR-022](decisions/ADR-022-student-records-dashboard.md)): `scp` to your home folder, then `sudo install -o 10001 -g 10001 -m 600 <file> /var/lib/ihub/private/...` and restart the API.
+The staff roster and the anonymised student extracts are personal data. They are allowed on this server only, under the Data Protection Act, 2021 ([ADR-009](decisions/ADR-009-user-store-and-staff-data.md), [ADR-022](decisions/ADR-022-student-records-dashboard.md)), and they live in **one place only**:
+
+| File | On the server |
+|---|---|
+| staff roster | `/var/lib/ihub/private/staff_roster.csv` |
+| student extracts | `/var/lib/ihub/private/students/*.xlsx` |
+
+Nothing automatic touches this folder: deploys, rollbacks, the data refresh and the backup leave it exactly as it is, and CI proves it on every change (`tests/vm/stack_test.sh`, check 7). Never put these files under `/opt/ihub`: the deploy and the installer replace what is there.
+
+To add or replace them, from your own computer:
+
+```bash
+ssh -p <ssh port> <admin user>@<server IP> 'mkdir -m 700 upload'
+scp -P <ssh port> <the extracts>.xlsx <admin user>@<server IP>:upload/
+ssh -p <ssh port> <admin user>@<server IP>
+sudo install -o 10001 -g 10001 -m 600 ~/upload/*.xlsx /var/lib/ihub/private/students/
+shred -u ~/upload/* && rmdir ~/upload                       # no copy left in your home folder
+cd /opt/ihub/stack && sudo -u ihub docker compose restart api
+```
+
+Owner `10001` is the user the `api` container runs as: a file it cannot read makes the student dashboard show its sample charts, as if the data were missing. Never paste their contents into an issue, a chat or a workflow log.
