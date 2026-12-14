@@ -110,8 +110,6 @@ Each workflow, job and step is named in plain English, so anyone can follow a ru
 | **Collect the research data every week** (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | **Collect and build the research data** (`python -m ihub.ingest`, `dbt build`, publish `ihub.duckdb` as the release `data-YYYY-MM-DD`, keeping the 5 newest), then **Load the new data on the server** (`refresh-data`) |
 | **Update the project summary for Claude chats** (`context-pack.yml`) | every push to `main`, issue changes; by hand | **Make and publish the summary** on the `context-pack` release |
 
-The CI workflow also shows three short jobs with the old names `lint-and-test`, `web` and `deploy-scripts`. `main`'s branch protection still requires checks by those names, and only an admin can change the list. Each stand-in passes only if the job it stands for passed. Once an admin has made the three plain-English jobs the required checks (Settings → Branches → `main`), delete the stand-ins from `ci.yml`.
-
 ### Where settings and secrets live
 
 | Name | Kind | Used by |
