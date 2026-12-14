@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# What the iHub server is doing, on one screen (ADR-024). Installed by install.sh as
+# /usr/local/bin/ihub-status; run it after signing in:
+#
+#   sudo ihub-status
+#
+# It only reads: the live version, the containers and their health, the research data
+# release, the private files (counts only), the newest backup, the timers and the free disk.
+# The map of the server's folders is in /opt/ihub/README.md.
+set -uo pipefail
+
+readonly STACK_DIR=${IHUB_STACK_DIR:-/opt/ihub/stack}
+readonly DATA_DIR=${IHUB_DATA_DIR:-/var/lib/ihub}
+readonly BACKUP_DIR=${IHUB_BACKUP_DIR:-/var/backups/ihub}
+readonly PROJECT=${IHUB_PROJECT:-ihub}
+
+[[ $(id -u) -eq 0 ]] || {
+  printf 'Run it as an administrator: sudo ihub-status\n' >&2
+  exit 1
+}
+
+heading() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+compose() { docker compose --project-name "$PROJECT" --project-directory "$STACK_DIR" -f "$STACK_DIR/compose.yaml" "$@"; }
+
+heading "Live version"
+tag=$(sed -n 's/^IHUB_TAG=//p' "$STACK_DIR/.env" 2>/dev/null)
+if [[ -n $tag ]]; then
+  printf '  commit %s  https://github.com/DataLab-UNZA/ihub-data-analytics-platform/commit/%s\n' "${tag:0:12}" "$tag"
+  printf '  deployed %s\n' "$(date -r "$STACK_DIR/.env" '+%Y-%m-%d %H:%M %Z')"
+else
+  printf '  nothing deployed yet\n'
+fi
+
+heading "Containers (all four should say healthy)"
+if [[ -n $tag ]]; then
+  compose ps --all --format 'table {{.Service}}\t{{.Status}}' 2>/dev/null | sed 's/^/  /'
+fi
+
+heading "Research data"
+release=$(cat "$DATA_DIR/data/ihub.duckdb.release" 2>/dev/null)
+if [[ -n $release ]]; then
+  printf '  release %s, installed %s\n' "$release" "$(date -r "$DATA_DIR/data/ihub.duckdb" '+%Y-%m-%d %H:%M %Z')"
+else
+  printf '  no data release installed yet\n'
+fi
+printf '  daily refresh timer, last run: %s, %s\n' \
+  "$(systemctl show ihub-data.service -P ExecMainExitTimestamp 2>/dev/null)" \
+  "$(systemctl show ihub-data.service -P Result 2>/dev/null)"
+
+heading "Private files (counts only)"
+if [[ -n $tag ]]; then
+  compose exec -T api python -m ihub.private_files 2>/dev/null | sed 's/^/  /' ||
+    printf '  the api container is not running\n'
+fi
+
+heading "Database backup"
+newest=$(find "$BACKUP_DIR" -maxdepth 1 -name 'ihub-*.dump' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
+if [[ -n $newest ]]; then
+  printf '  newest %s (%s)\n' "$(basename "$newest")" "$(du -h "$newest" | cut -f1)"
+else
+  printf '  no backup yet\n'
+fi
+
+heading "Timers"
+systemctl list-timers 'ihub-*' --no-pager 2>/dev/null | sed -n '1,3p' | sed 's/^/  /'
+
+heading "Disk"
+df -h / | sed 's/^/  /'
+printf '\nMap of the server: /opt/ihub/README.md · Guide: docs/DEPLOYMENT.md on GitHub\n'

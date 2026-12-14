@@ -17,6 +17,7 @@
 # It installs Docker Engine from Docker's own repository; creates the ihub user (allowed to
 # run Docker) and its folders; writes /etc/ihub/*.env without overwriting them, generating
 # the database passwords and the sign-in secret on this server; installs the deploy command,
+# the status command (sudo ihub-status), a map of the server in /opt/ihub/README.md,
 # the data-refresh and backup timers and the firewall rules; then deploys --ref. No source
 # code is kept: each deploy unpacks a commit into a temporary folder, builds the images and
 # deletes the folder. Secrets such as the SMTP password are typed into /etc/ihub/api.env
@@ -33,6 +34,7 @@ readonly BACKUP_DIR=/var/backups/ihub
 readonly CONF_DIR=/etc/ihub
 readonly APP_UID=10001 # the api image's user (Dockerfile.api)
 readonly DEPLOY_CMD=/usr/local/sbin/ihub-deploy
+readonly STATUS_CMD=/usr/local/bin/ihub-status
 
 log() { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -226,18 +228,33 @@ ensure_setting "$web" IHUB_REQUIRE_SIGN_IN "$(setting "$api" IHUB_REQUIRE_SIGN_I
 ensure_setting "$web" IHUB_REPORTING_ENABLED "$(setting "$api" IHUB_REPORTING_ENABLED)"
 ensure_setting "$web" IHUB_SHOW_PREVIEWS false
 
-# --- 5. Deploy command, timers, firewall ------------------------------------------------------
-log "The deploy command ($DEPLOY_CMD)"
+# --- 5. Deploy and status commands, server map, timers, firewall --------------------------------
+log "The deploy command ($DEPLOY_CMD), the status command ($STATUS_CMD) and the server map"
 resolved="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github.sha' \
   "https://api.github.com/repos/$REPO_SLUG/commits/$ref")" || die "no commit, tag or branch called $ref on GitHub"
 [[ $resolved =~ ^[0-9a-f]{40}$ ]] || die "GitHub did not return a commit for $ref"
 sha=$resolved
 note "$ref is ${sha:0:12}"
-tmp_cmd="$(mktemp)"
-curl -fsSL --retry 3 -o "$tmp_cmd" "https://raw.githubusercontent.com/$REPO_SLUG/$sha/deploy/vm/ihub-deploy"
-head -n 1 "$tmp_cmd" | grep -q '^#!/usr/bin/env bash' || die "the downloaded deploy command is not a script"
-install -o root -g root -m 755 "$tmp_cmd" "$DEPLOY_CMD"
-rm -f "$tmp_cmd"
+fetch() { # fetch <file in deploy/vm> <destination> <mode>: from the same commit as the deploy
+  local tmp
+  tmp="$(mktemp)"
+  curl -fsSL --retry 3 -o "$tmp" "https://raw.githubusercontent.com/$REPO_SLUG/$sha/deploy/vm/$1" ||
+    die "could not download deploy/vm/$1"
+  if [[ $3 == 755 ]]; then
+    head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash' || die "the downloaded $1 is not a script"
+  fi
+  install -o root -g root -m "$3" "$tmp" "$2"
+  rm -f "$tmp"
+}
+fetch ihub-deploy "$DEPLOY_CMD" 755
+fetch ihub-status "$STATUS_CMD" 755
+fetch SERVER_README.md "$HOME_DIR/README.md" 644
+# A line in the login message, so whoever signs in knows where to look.
+cat >/etc/update-motd.d/90-ihub <<'MOTD'
+#!/bin/sh
+printf '\niHub server: "sudo ihub-status" shows what is running; the map is /opt/ihub/README.md\n'
+MOTD
+chmod 755 /etc/update-motd.d/90-ihub
 
 if [[ -n $deploy_key ]]; then
   log "GitHub deploy key (can only run $DEPLOY_CMD)"

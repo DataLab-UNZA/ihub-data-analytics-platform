@@ -21,7 +21,9 @@ No source code stays on the server: only Docker images, containers, the settings
 
 | On the server | What it holds |
 |---|---|
+| `/opt/ihub/README.md` | a map of the server, like this table (from `deploy/vm/SERVER_README.md`) |
 | `/opt/ihub/stack` | the live `compose.yaml`, Nginx and PostgreSQL configuration, and `.env` naming the live commit |
+| `/usr/local/bin/ihub-status` | `sudo ihub-status`: what is running, on one screen |
 | `/usr/local/sbin/ihub-deploy` | the command GitHub's key may run, and nothing else: deploy a commit, or `refresh-data` |
 | Docker volume `ihub_pgdata` | PostgreSQL's data |
 | `/var/lib/ihub/data` | `ihub.duckdb` (and `.previous`, `.release`) |
@@ -134,6 +136,7 @@ Run from `/opt/ihub/stack` as `sudo -u ihub docker compose ...` (shown as `dc`):
 
 | Task | Command |
 |---|---|
+| Everything at a glance | `sudo ihub-status` (live version, health, data release, private files, backup, timers, disk) |
 | What is running, and healthy | `dc ps` |
 | Which commit is live | `grep IHUB_TAG /opt/ihub/stack/.env` |
 | Logs | `dc logs -f --tail 100 api web nginx` |
