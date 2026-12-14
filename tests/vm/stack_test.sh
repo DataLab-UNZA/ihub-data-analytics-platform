@@ -83,7 +83,11 @@ ENV
 (cd "$repo" && uv run --quiet python -c \
   "import sys; from pathlib import Path; from tests.conftest import build_mart_db; build_mart_db(Path(sys.argv[1]))" \
   "$IHUB_DATA_DIR/data/ihub.duckdb")
-chmod 644 "$IHUB_DATA_DIR/data/ihub.duckdb"
+# On the server the data file belongs to the containers' user (10001). Here it belongs to the
+# test's user, so it must be writable by all: the data refresh keeps the old file as
+# ihub.duckdb.previous with a hard link, which Linux allows only on a file the caller owns or
+# can both read and write (fs.protected_hardlinks).
+chmod 666 "$IHUB_DATA_DIR/data/ihub.duckdb"
 
 sha_a=$(printf 'a%.0s' {1..40})
 sha_b=$(printf 'b%.0s' {1..40})
