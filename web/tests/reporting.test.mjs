@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PUBLICATION_FIELDS, fieldApplies } from '../src/config/reporting.js';
-import { describe, linkSummary, linkTo, toData, toForm, valuesFrom, wouldReplace } from '../src/lib/reporting.js';
+import { MAX_PDF_BYTES, describe, linkSummary, linkTo, pdfProblem, pdfReview, pdfValues, toData, toForm, valuesFrom, wouldReplace } from '../src/lib/reporting.js';
 
 const shown = (kind) => PUBLICATION_FIELDS.filter((field) => fieldApplies(field, { publication_type: kind })).map((f) => f.name);
 
@@ -99,4 +99,44 @@ test('a publication says whether it is linked to the research data', () => {
   const linked = describe('publication', { title: 'x', publication_type: 'book', year: 2020, source_match: linkTo(CANDIDATE) });
   assert.deepEqual(linked.at(-1), ['Research data', 'Linked to OpenAlex, ORCID']);
   assert.deepEqual(describe('publication', { title: 'x', publication_type: 'book', year: 2020 }).at(-1), ['Research data', 'Entered by hand']);
+});
+
+test('only a PDF of a sensible size is sent', () => {
+  assert.equal(pdfProblem({ name: 'paper.PDF', type: '', size: 10 }), null);
+  assert.equal(pdfProblem({ name: 'paper', type: 'application/pdf', size: 10 }), null);
+  assert.equal(pdfProblem({ name: 'paper.docx', type: 'application/msword', size: 10 }), 'That file is not a PDF.');
+  assert.equal(pdfProblem({ name: 'paper.pdf', type: 'application/pdf', size: 0 }), 'The file is empty.');
+  assert.equal(pdfProblem({ name: 'paper.pdf', type: 'application/pdf', size: MAX_PDF_BYTES + 1 }), 'The PDF must be 20 MB or smaller.');
+});
+
+const PROPOSALS = [
+  { field: 'title', value: 'Groundwater lead', source: 'embedded metadata (XMP)' },
+  { field: 'publication_type', value: 'journal_article', source: 'embedded metadata (XMP)' },
+  { field: 'authors', value: ['Alice Mwansa', 'Chileshe Banda'], source: 'embedded metadata (XMP)' },
+  { field: 'year', value: 2025, source: 'text of the first pages' },
+  { field: 'journal', value: 'Journal of Water and Health', source: 'embedded metadata (XMP)' },
+];
+
+test('values read from a PDF never replace what was typed', () => {
+  const current = { title: 'My own title', publication_type: undefined, authors: [], year: '' };
+  const rows = pdfReview(PROPOSALS, current);
+  assert.equal(rows.find((r) => r.field === 'title').blocked, 'You already entered this; it is kept.');
+  assert.equal(rows.find((r) => r.field === 'publication_type').shown, 'Journal article');
+  assert.equal(rows.find((r) => r.field === 'authors').shown, 'Alice Mwansa; Chileshe Banda');
+  const all = rows.map((r) => r.field);
+  assert.deepEqual(pdfValues(rows, all, current), {
+    publication_type: 'journal_article',
+    authors: [{ name: 'Alice Mwansa', orcid: '' }, { name: 'Chileshe Banda', orcid: '' }],
+    year: '2025',
+    journal: 'Journal of Water and Health',
+  });
+  // Only the ticked rows are applied.
+  assert.deepEqual(pdfValues(rows, ['year'], current), { year: '2025' });
+});
+
+test('a detail of another kind of publication is not applied', () => {
+  const current = { publication_type: 'book' };
+  const rows = pdfReview(PROPOSALS, current);
+  assert.equal(rows.find((r) => r.field === 'journal').blocked, 'Does not apply to this kind of publication.');
+  assert.equal(pdfValues(rows, ['journal'], current).journal, undefined);
 });

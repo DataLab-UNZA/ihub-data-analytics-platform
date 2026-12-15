@@ -60,6 +60,7 @@ from ihub.reporting.models import (
     Unit,
     UnitRole,
 )
+from ihub.reporting.pdf_details import PdfDetails, PdfUnreadableError, extract
 from ihub.reporting.report import build_report
 from ihub.reporting.store import DuplicateEntryError, EntryQuery, ReportingStore
 from ihub.reporting.suggestions import AuthorFinder, AuthorSuggestion, PublicationFinder, Suggestion
@@ -647,6 +648,17 @@ class ReportingService:
                 }
             )
         return result, existing, duplicates
+
+    def pdf_details(self, principal: Principal, data: bytes) -> PdfDetails:
+        """Details read from a publication's PDF, proposed for staff to review (ADR-027).
+
+        Only staff who report may ask. The file is read in memory and not kept.
+        """
+        self._require_reporter(principal)
+        try:
+            return extract(data)
+        except PdfUnreadableError as error:
+            raise InvalidRequestError(str(error), reason="pdf_unreadable") from None
 
     def author_suggestions(self, principal: Principal, text: str) -> list[AuthorSuggestion]:
         """Authors in the research data whose name contains ``text``, for staff who report.

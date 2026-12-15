@@ -19,7 +19,9 @@ async function forward(request, { params }) {
     return forbiddenOrigin();
   }
   const target = `/api/${path.map(encodeURIComponent).join('/')}`;
-  const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.text();
+  // Bytes, not text, so a file (a PDF to read details from) passes through unchanged.
+  const bytes = ['GET', 'HEAD'].includes(request.method) ? null : await request.arrayBuffer();
+  const body = bytes?.byteLength ? bytes : undefined;
   const upstream = await apiForward(request.method, target, {
     search: new URL(request.url).search,
     body,

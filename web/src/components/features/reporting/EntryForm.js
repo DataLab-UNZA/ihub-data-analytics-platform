@@ -7,6 +7,7 @@ import { CURRENCIES, KINDS, fieldApplies, kindOf } from '@/config/reporting';
 import { linkTo, toData, toForm, toMinor, valuesFrom, wouldReplace } from '@/lib/reporting';
 import AuthorList from './AuthorList';
 import MatchPanel from './MatchPanel';
+import PdfDetails from './PdfDetails';
 
 const SEARCH_DELAY = 800; // ms after typing stops; never a request per keystroke
 const MIN_TITLE = 10;
@@ -193,6 +194,16 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
           <Form.Item label="What are you reporting?">
             <Select value={kind} onChange={changeKind} options={KINDS.filter((k) => isHead || !k.headOnly).map(({ value, label }) => ({ value, label }))} aria-label="Kind of record" />
           </Form.Item>
+        )}
+        {kind === 'publication' && (
+          <PdfDetails
+            current={() => form.getFieldsValue(true)}
+            onApply={(values) => {
+              form.setFieldsValue(values);
+              const count = Object.keys(values).length;
+              message.success(count ? `Filled in ${count} value(s) from the PDF. Check them before saving.` : 'Nothing was filled in.');
+            }}
+          />
         )}
         {kindOf(kind)
           .fields.filter((field) => fieldApplies(field, { publication_type: publicationType }))

@@ -1,6 +1,6 @@
 /** Pure helpers for the quarterly reporting screens: money, form values and quarters. */
 // A relative import, so the web tests (node --test) can load this module too.
-import { SOURCE_NAMES, fieldApplies, kindOf } from '../config/reporting.js';
+import { PUBLICATION_FIELDS, SOURCE_NAMES, fieldApplies, kindOf } from '../config/reporting.js';
 
 const AMOUNT = /^(\d{1,12})(?:\.(\d{1,2}))?$/;
 
@@ -104,6 +104,58 @@ export function wouldReplace(current, proposed, kind = 'publication') {
 export function linkSummary(match) {
   const names = (match?.records ?? []).map((r) => SOURCE_NAMES[r.source_system] ?? r.source_system);
   return [...new Set(names)].join(', ');
+}
+
+export const MAX_PDF_BYTES = 20 * 1024 * 1024;
+
+/** Why a file cannot be read for details, or null when it may be sent. */
+export function pdfProblem(file) {
+  if (!file) return 'Choose a PDF.';
+  const named = /\.pdf$/i.test(file.name ?? '');
+  if (!named && file.type !== 'application/pdf') return 'That file is not a PDF.';
+  if (!file.size) return 'The file is empty.';
+  if (file.size > MAX_PDF_BYTES) return 'The PDF must be 20 MB or smaller.';
+  return null;
+}
+
+const asFormValue = (field, value) => {
+  if (field === 'authors') return value.map((name) => ({ name, orcid: '' }));
+  if (field === 'year') return String(value);
+  return value;
+};
+
+/**
+ * The values read from a PDF, as rows to review against the form: each with its label, the
+ * value as shown, where it was found, and whether it can be applied. A field that already has
+ * a value is never replaced, and a detail of another kind of publication is never applied.
+ */
+export function pdfReview(proposals, current = {}) {
+  const type = proposals.find((p) => p.field === 'publication_type' && !shownValue(current.publication_type))?.value ?? current.publication_type;
+  return proposals
+    .map((proposal) => {
+      const field = PUBLICATION_FIELDS.find((f) => f.name === proposal.field);
+      if (!field) return null;
+      const shown =
+        field.type === 'select'
+          ? (field.options.find((o) => o.value === proposal.value)?.label ?? proposal.value)
+          : Array.isArray(proposal.value)
+            ? proposal.value.join('; ')
+            : String(proposal.value);
+      let blocked = null;
+      if (shownValue(current[field.name]) !== '') blocked = 'You already entered this; it is kept.';
+      else if (!fieldApplies(field, { publication_type: type })) blocked = 'Does not apply to this kind of publication.';
+      return { field: field.name, label: field.label, shown, source: proposal.source, value: asFormValue(field.name, proposal.value), blocked };
+    })
+    .filter(Boolean);
+}
+
+/** Form values for the chosen rows: only empty fields, never a value already entered. */
+export function pdfValues(rows, chosen, current = {}) {
+  const values = {};
+  for (const row of rows) {
+    if (chosen.includes(row.field) && !row.blocked && shownValue(current[row.field]) === '') values[row.field] = row.value;
+  }
+  return values;
 }
 
 /** The rows that describe a record: [label, text] for every value it holds. */
