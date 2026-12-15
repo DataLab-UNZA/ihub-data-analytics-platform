@@ -219,6 +219,23 @@ export const kindOf = (value) => KINDS.find((kind) => kind.value === value);
 /** Whether a field is shown for a record: always, or only for the kind of publication chosen. */
 export const fieldApplies = (field, values = {}) => !field.types || field.types.includes(values.publication_type);
 
+/** The harvested sources a publication can be linked to (the source_systems seed). */
+export const SOURCE_NAMES = {
+  openalex: 'OpenAlex',
+  orcid: 'ORCID',
+  dspace_oai: 'UNZA repository',
+  ojs: 'UNZA journals (OJS)',
+};
+
+/** How a research-data record matched the publication being entered, best first. */
+export const MATCH_BASES = {
+  doi: 'Same DOI',
+  title_year_author: 'Same title, year and first author',
+  title_year: 'Same title and year',
+  title: 'Same title, another year',
+  similar_title: 'Similar title',
+};
+
 export const STATUSES = {
   draft: { label: 'Draft', color: 'default' },
   submitted: { label: 'Waiting for approval', color: 'processing' },

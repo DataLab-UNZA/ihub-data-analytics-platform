@@ -36,6 +36,11 @@ _TYPES = {
 }
 
 
+def mart_type(type_label: str) -> str:
+    """The reporting publication kind for a research-mart type label."""
+    return _TYPES.get(type_label, PublicationType.OTHER).value
+
+
 @dataclass(frozen=True)
 class Suggestion:
     title: str

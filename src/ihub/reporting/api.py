@@ -21,6 +21,7 @@ from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
 from ihub.reporting import export_docx, export_pdf, export_pptx, export_xlsx
 from ihub.reporting.limits import RateLimiter
+from ihub.reporting.matching import MatchQuery
 from ihub.reporting.models import (
     Assignment,
     Entry,
@@ -30,7 +31,7 @@ from ihub.reporting.models import (
     PeriodStatus,
     UnitRole,
 )
-from ihub.reporting.payloads import title_of
+from ihub.reporting.payloads import normalise_doi, title_of
 from ihub.reporting.service import ReportingService
 from ihub.reporting.summary import summarise
 
@@ -194,6 +195,45 @@ def build_reporting_router() -> APIRouter:
     ) -> list[dict[str, Any]]:
         """Authors in the research data whose name contains ``q``, suggested while typing."""
         return [asdict(author) for author in service.author_suggestions(principal, q)]
+
+    @router.get("/matches")
+    def matches(
+        principal: Reader,
+        service: Reporting,
+        year: Year,
+        quarter: Quarter,
+        department_id: Annotated[str, Query(max_length=200)],
+        title: Annotated[str, Query(max_length=500)] = "",
+        doi: Annotated[str, Query(max_length=200)] = "",
+        publication_year: Annotated[int | None, Query(ge=1900, le=2100)] = None,
+        first_author: Annotated[str, Query(max_length=300)] = "",
+        editing: Annotated[str | None, Query(max_length=100)] = None,
+    ) -> dict[str, Any]:
+        """Publications in the harvested research data that may be the one being entered, and
+        records of this quarter that may already report it (ADR-026). Nothing is fetched."""
+        query = MatchQuery(
+            doi=normalise_doi(doi),
+            title=title,
+            year=publication_year,
+            first_author=first_author,
+        )
+        result, existing, duplicates = service.matches(
+            principal,
+            period=Period(year, quarter),
+            department_id=department_id,
+            query=query,
+            editing=editing,
+        )
+        return {
+            "available": result.available,
+            "searched": result.searched,
+            "not_searched": result.not_searched,
+            "candidates": [
+                {**asdict(candidate), "existing_entry_id": existing.get(position)}
+                for position, candidate in enumerate(result.candidates)
+            ],
+            "possible_duplicates": duplicates,
+        }
 
     @router.get("/summary")
     def summary(

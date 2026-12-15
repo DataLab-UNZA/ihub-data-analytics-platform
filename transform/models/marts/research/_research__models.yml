@@ -103,7 +103,7 @@ models:
   - name: bridge_publication_source
     description: >
       One row per source record, linked to its de-duplicated publication and to its
-      source system.
+      source system, with the title, DOI, year and venue that source gives (ADR-026).
     columns:
       - name: publication_key
         data_tests:

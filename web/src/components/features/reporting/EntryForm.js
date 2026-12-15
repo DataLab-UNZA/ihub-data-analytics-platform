@@ -1,11 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Form, Input, Modal, Select, Space } from 'antd';
 import { bff } from '@/components/features/explore/client';
 import { CURRENCIES, KINDS, fieldApplies, kindOf } from '@/config/reporting';
-import { toData, toForm, toMinor } from '@/lib/reporting';
+import { linkTo, toData, toForm, toMinor, valuesFrom, wouldReplace } from '@/lib/reporting';
 import AuthorList from './AuthorList';
+import MatchPanel from './MatchPanel';
+
+const SEARCH_DELAY = 800; // ms after typing stops; never a request per keystroke
+const MIN_TITLE = 10;
 
 const amountRule = {
   validator: (_, value) =>
@@ -82,12 +86,63 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
   const [problem, setProblem] = useState(null);
   // A publication shows the details of the kind chosen (a journal for an article, say).
   const publicationType = Form.useWatch('publication_type', form);
+  // Matching against the research data (ADR-026): a chosen record is linked; nothing is automatic.
+  const [link, setLink] = useState(entry?.data?.source_match ?? null);
+  const [matches, setMatches] = useState(null);
+  const [searching, setSearching] = useState(false);
+  const [ignored, setIgnored] = useState(() => new Set());
+  const watchedTitle = Form.useWatch('title', form) ?? '';
+  const watchedDoi = Form.useWatch('doi', form) ?? '';
+  const watchedYear = Form.useWatch('year', form) ?? '';
+  const watchedAuthors = Form.useWatch('authors', form);
+  const firstAuthor = watchedAuthors?.[0]?.name ?? '';
+  const searchRun = useRef(0);
+  // The department of the record itself when editing, not the one selected in the workspace.
+  const department = entry?.department_id ?? departmentId;
+  const editingId = entry?.entry_id;
+  const { year: periodYear, quarter: periodQuarter } = period;
+
+  const searchTitle = String(watchedTitle).trim();
+  const searchDoi = String(watchedDoi).trim();
+  const searchable = kind === 'publication' && (searchTitle.length >= MIN_TITLE || Boolean(searchDoi));
+
+  useEffect(() => {
+    if (!searchable) return undefined;
+    const title = searchTitle;
+    const doi = searchDoi;
+    const run = ++searchRun.current;
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      const params = new URLSearchParams({ year: periodYear, quarter: periodQuarter, department_id: department, title, doi, first_author: String(firstAuthor).trim() });
+      const year = Number(watchedYear);
+      if (Number.isInteger(year) && year >= 1900 && year <= 2100) params.set('publication_year', String(year));
+      if (editingId) params.set('editing', editingId);
+      try {
+        const found = await bff(`reporting/matches?${params}`);
+        if (run === searchRun.current) setMatches(found);
+      } catch {
+        if (run === searchRun.current) setMatches({ available: false, searched: [], candidates: [], possible_duplicates: [] });
+      } finally {
+        if (run === searchRun.current) setSearching(false);
+      }
+    }, SEARCH_DELAY);
+    return () => clearTimeout(timer);
+  }, [searchable, searchTitle, searchDoi, watchedYear, firstAuthor, periodYear, periodQuarter, department, editingId]);
+
+  const replacing = (candidate) => wouldReplace(form.getFieldsValue(true), valuesFrom(candidate));
+  const chooseCandidate = (candidate) => {
+    form.setFieldsValue(valuesFrom(candidate));
+    setLink(linkTo(candidate));
+    message.success('Filled in from the research data. Check the values before saving.');
+  };
+  const ignore = (id) => setIgnored((before) => new Set([...before, id]));
 
   const initial = (next) => toForm(next, entry?.data ?? (next === 'publication' ? { year: period.year } : {}));
 
   const changeKind = (next) => {
     setKind(next);
     setProblem(null);
+    setLink(null);
     form.resetFields();
     form.setFieldsValue(initial(next));
   };
@@ -109,6 +164,7 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
 
   const save = (values) => {
     const data = toData(kind, { ...values, publication_type: values.publication_type ?? publicationType });
+    if (kind === 'publication' && link) data.source_match = link;
     return run(
       () =>
         entry
@@ -118,11 +174,9 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
     );
   };
 
-  const join = () =>
-    run(
-      () => bff(`reporting/entries/${problem.existing}/contributors`, { method: 'POST' }),
-      'You are now listed on that record.',
-    );
+  const joinRecord = (entryId) =>
+    run(() => bff(`reporting/entries/${entryId}/contributors`, { method: 'POST' }), 'You are now listed on that record.');
+  const join = () => joinRecord(problem.existing);
 
   return (
     <Modal
@@ -146,6 +200,21 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
             <Field key={`${kind}-${field.name}`} field={field} />
           ))}
       </Form>
+      {kind === 'publication' && (
+        <MatchPanel
+          result={searchable ? matches : null}
+          searching={searchable && searching}
+          link={link}
+          ignored={ignored}
+          replacing={replacing}
+          onUse={chooseCandidate}
+          onIgnore={ignore}
+          onRemoveLink={() => setLink(null)}
+          onJoin={joinRecord}
+          joining={saving}
+          editing={Boolean(entry)}
+        />
+      )}
       {problem && (
         <Alert
           type="error"

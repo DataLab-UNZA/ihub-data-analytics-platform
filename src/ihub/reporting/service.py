@@ -39,6 +39,13 @@ from ihub.reporting.export_docx import to_docx
 from ihub.reporting.export_pdf import to_pdf
 from ihub.reporting.export_pptx import to_pptx
 from ihub.reporting.export_xlsx import to_xlsx
+from ihub.reporting.matching import (
+    IndexUnavailableError,
+    MatchQuery,
+    MatchResult,
+    NoIndex,
+    PublicationIndex,
+)
 from ihub.reporting.models import (
     CARRIED_FORWARD,
     EDITABLE,
@@ -116,6 +123,7 @@ class ReportingService:
         name_of: Callable[[str], str | None] = lambda _: None,
         find_publications: PublicationFinder = lambda name, year, search: [],
         find_authors: AuthorFinder = lambda text: [],
+        index: PublicationIndex | None = None,
     ) -> None:
         self._store = store
         self._units = units
@@ -124,6 +132,7 @@ class ReportingService:
         self._name_of = name_of
         self._find_publications = find_publications
         self._find_authors = find_authors
+        self._index = index or NoIndex()
 
     # units and roles -----------------------------------------------------------------------
 
@@ -216,6 +225,7 @@ class ReportingService:
         unit = self._unit(department_id)
         self._require_open(unit.school_id, period)
         values, key = _validated(kind, data)
+        values = self._checked_link(kind, values)
         if key:
             self._refuse_duplicate(period, department_id, kind, key)
         now = self._clock()
@@ -239,6 +249,45 @@ class ReportingService:
             self._refuse_duplicate(period, department_id, kind, key or "")
             raise DuplicateActivityError(None) from None
         return entry
+
+    def _checked_link(
+        self, kind: EntryKind, values: dict[str, Any], before: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """A publication's link to the research data, checked against it (ADR-026).
+
+        Every linked record must exist; its link is taken from the research data, not from the
+        request. A link the record already had is kept as it is, so a record returned for
+        correction can be saved again after the research data changed. Nothing is written to
+        the research data.
+        """
+        match = values.get("source_match") if kind is EntryKind.PUBLICATION else None
+        if not match:
+            return values
+        if before is not None and before.get("source_match") == match:
+            return values
+        refs = [(r["source_system"], r["source_record_id"]) for r in match["records"]]
+        try:
+            found = {(r.source_system, r.source_record_id): r for r in self._index.records(refs)}
+        except IndexUnavailableError:
+            raise InvalidRequestError(
+                "The research data cannot be read just now, so the link cannot be checked. "
+                "Remove the link or try again later.",
+                reason="match_unverifiable",
+            ) from None
+        if any(ref not in found for ref in refs):
+            raise InvalidRequestError(
+                "The linked record is not in the research data. Search again or remove the link.",
+                reason="match_not_found",
+            )
+        records = [
+            {
+                "source_system": system,
+                "source_record_id": record_id,
+                "url": found[system, record_id].url,
+            }
+            for system, record_id in dict.fromkeys(refs)
+        ]
+        return {**values, "source_match": {"records": records}}
 
     def _require_may_enter(self, principal: Principal, department_id: str, kind: EntryKind) -> None:
         if department_id not in self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
@@ -295,6 +344,7 @@ class ReportingService:
     ) -> Entry:
         old = self._mine_to_change(principal, entry_id)
         values, key = _validated(old.kind, data)
+        values = self._checked_link(old.kind, values, old.data)
         if key:
             self._refuse_duplicate(old.period, old.department_id, old.kind, key, own=entry_id)
         new = replace(
@@ -543,6 +593,60 @@ class ReportingService:
             )
             results.append((suggestion, existing.entry_id if existing else None))
         return results
+
+    def _require_reporter(self, principal: Principal, department_id: str | None = None) -> None:
+        held = self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD)
+        if not held or (department_id is not None and department_id not in held):
+            raise PermissionDeniedError("You can only report for a department you belong to.")
+
+    def matches(
+        self,
+        principal: Principal,
+        *,
+        period: Period,
+        department_id: str,
+        query: MatchQuery,
+        editing: str | None = None,
+    ) -> tuple[MatchResult, dict[int, str], list[dict[str, Any]]]:
+        """Publications in the research data that may be the one being entered (ADR-026).
+
+        Returns the search result; for each candidate (by position) the record that already
+        reports it this quarter in the department; and the department's records this quarter
+        with the same DOI or title. ``editing`` is the record being changed, never its own
+        duplicate. Only the harvested data is read; no source is called.
+        """
+        self._require_reporter(principal, department_id)
+        result = self._index.match(query)
+        kind = EntryKind.PUBLICATION.value
+
+        def reported(doi: str | None, title: str) -> Entry | None:
+            for key in payloads.publication_keys(doi, title):
+                found = self._store.find_duplicate(period, department_id, kind, key)
+                if found is not None and found.entry_id != editing:
+                    return found
+            return None
+
+        existing = {}
+        for position, candidate in enumerate(result.candidates):
+            found = reported(payloads.normalise_doi(candidate.doi), candidate.title)
+            if found is not None:
+                existing[position] = found.entry_id
+        duplicates: list[dict[str, Any]] = []
+        keys = payloads.publication_keys(query.doi, query.title)
+        for key in keys:
+            found = self._store.find_duplicate(period, department_id, kind, key)
+            if found is None or found.entry_id == editing:
+                continue
+            if any(d["entry_id"] == found.entry_id for d in duplicates):
+                continue
+            duplicates.append(
+                {
+                    "entry_id": found.entry_id,
+                    "reason": key.split(":", 1)[0],
+                    "mine": principal.user_id in {found.author_id, *found.contributors},
+                }
+            )
+        return result, existing, duplicates
 
     def author_suggestions(self, principal: Principal, text: str) -> list[AuthorSuggestion]:
         """Authors in the research data whose name contains ``text``, for staff who report.

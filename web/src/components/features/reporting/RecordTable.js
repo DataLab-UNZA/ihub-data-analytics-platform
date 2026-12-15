@@ -26,6 +26,11 @@ export default function RecordTable({ entries = [], loading, unitName, showAutho
             {kindOf(entry.kind).label} · {unitName(entry.department_id)}
             {entry.contributor_count > 0 && ` · ${entry.contributor_count} colleague(s) added`}
           </p>
+          {entry.kind === 'publication' && (
+            <Tag className="reporting-record__link" color={entry.data?.source_match ? 'green' : 'default'}>
+              {entry.data?.source_match ? 'Linked to research data' : 'Entered by hand'}
+            </Tag>
+          )}
           {entry.status === 'returned' && entry.review_note && (
             <p className="reporting-record__note">Reviewer: {entry.review_note}</p>
           )}

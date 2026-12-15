@@ -145,6 +145,30 @@ class PublicationAuthor(_Payload):
     orcid: Orcid | None = None
 
 
+class SourceSystem(StrEnum):
+    """The harvested sources a reported publication can be linked to (the source_systems seed)."""
+
+    OPENALEX = "openalex"
+    ORCID = "orcid"
+    DSPACE = "dspace_oai"
+    OJS = "ojs"
+
+
+class SourceRecord(_Payload):
+    """One harvested record, named by its source's own id: stable across rebuilds of the mart,
+    unlike the mart's publication key (ADR-026)."""
+
+    source_system: SourceSystem
+    source_record_id: Annotated[str, Field(min_length=1, max_length=300), AfterValidator(_required)]
+    url: Link | None = None
+
+
+class SourceMatch(_Payload):
+    """The research-data publication that staff chose as the one they report."""
+
+    records: list[SourceRecord] = Field(min_length=1, max_length=20)
+
+
 #: The details that belong to each kind of publication, besides those every publication has.
 #: The form (web/src/config/reporting.js) shows the same fields for each kind.
 TYPE_FIELDS: dict[PublicationType, frozenset[str]] = {
@@ -206,6 +230,8 @@ class Publication(_Payload):
     conference_name: ShortText = ""
     proceedings_title: ShortText = ""
     conference_location: ShortText = ""
+    #: The harvested publication chosen as this one, if any. None: entered by hand.
+    source_match: SourceMatch | None = None
 
     @model_validator(mode="after")
     def _date_in_the_year(self) -> Publication:
@@ -338,6 +364,24 @@ def parse(kind: EntryKind, data: dict[str, Any]) -> _Payload:
 def _words(text: str) -> str:
     """Lower-case letters and digits only, so punctuation and spacing never hide a duplicate."""
     return re.sub(r"[^a-z0-9]+", "", text.casefold())
+
+
+def normalise_doi(text: str | None) -> str | None:
+    """A DOI as stored (10.x/y, lower case), or None when ``text`` is not one."""
+    if not text:
+        return None
+    try:
+        return _doi(text)
+    except ValueError:
+        return None
+
+
+def publication_keys(doi: str | None, title: str) -> list[str]:
+    """The duplicate keys a publication with this DOI and title could be stored under."""
+    keys = [f"doi:{doi}"] if doi else []
+    if _words(title):
+        keys.append(f"title:{_words(title)}")
+    return keys
 
 
 def dedupe_key(payload: _Payload) -> str | None:

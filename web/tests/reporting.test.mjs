@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PUBLICATION_FIELDS, fieldApplies } from '../src/config/reporting.js';
-import { describe, toData, toForm } from '../src/lib/reporting.js';
+import { describe, linkSummary, linkTo, toData, toForm, valuesFrom, wouldReplace } from '../src/lib/reporting.js';
 
 const shown = (kind) => PUBLICATION_FIELDS.filter((field) => fieldApplies(field, { publication_type: kind })).map((f) => f.name);
 
@@ -54,4 +54,49 @@ test('a record lists its authors in order and only the details of its kind', () 
   });
   assert.deepEqual(rows.find(([label]) => label === 'Authors'), ['Authors', 'A Banda; C Phiri (ORCID 0000-0002-1825-0097)']);
   assert.ok(!rows.some(([label]) => label === 'Journal'));
+});
+
+const CANDIDATE = {
+  title: 'Maternal health',
+  doi: '10.1000/b',
+  year: 2020,
+  publication_type: 'journal_article',
+  venue: 'The Lancet',
+  url: 'https://openalex.org/W2',
+  authors: ['Alice Mwansa', 'Bob Smith'],
+  records: [
+    { source_system: 'openalex', source_name: 'OpenAlex', source_record_id: 'W2', url: 'https://openalex.org/W2' },
+    { source_system: 'orcid', source_name: 'ORCID', source_record_id: '0000-0001:7', url: null },
+  ],
+};
+
+test('a link keeps only the sources and their own record ids', () => {
+  assert.deepEqual(linkTo(CANDIDATE), {
+    records: [
+      { source_system: 'openalex', source_record_id: 'W2' },
+      { source_system: 'orcid', source_record_id: '0000-0001:7' },
+    ],
+  });
+  assert.equal(linkSummary(linkTo(CANDIDATE)), 'OpenAlex, ORCID');
+});
+
+test('using a record fills the form and says which typed values it would replace', () => {
+  const values = valuesFrom(CANDIDATE);
+  assert.equal(values.journal, 'The Lancet');
+  assert.equal(values.year, '2020');
+  assert.deepEqual(values.authors, [{ name: 'Alice Mwansa', orcid: '' }, { name: 'Bob Smith', orcid: '' }]);
+  assert.equal(valuesFrom({ ...CANDIDATE, publication_type: 'conference_paper' }).proceedings_title, 'The Lancet');
+  assert.equal(valuesFrom({ ...CANDIDATE, publication_type: 'book' }).journal, undefined);
+  // Blank fields and the same values (in another case) are not replacements.
+  assert.deepEqual(wouldReplace({ title: 'MATERNAL HEALTH', year: '', doi: '' }, values), []);
+  assert.deepEqual(
+    wouldReplace({ title: 'Maternal health in Lusaka', year: '2021', authors: [{ name: 'Alice Mwansa' }] }, values),
+    ['Title', 'Authors', 'Year published'],
+  );
+});
+
+test('a publication says whether it is linked to the research data', () => {
+  const linked = describe('publication', { title: 'x', publication_type: 'book', year: 2020, source_match: linkTo(CANDIDATE) });
+  assert.deepEqual(linked.at(-1), ['Research data', 'Linked to OpenAlex, ORCID']);
+  assert.deepEqual(describe('publication', { title: 'x', publication_type: 'book', year: 2020 }).at(-1), ['Research data', 'Entered by hand']);
 });

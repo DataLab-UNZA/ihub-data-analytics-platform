@@ -1,6 +1,6 @@
 /** Pure helpers for the quarterly reporting screens: money, form values and quarters. */
 // A relative import, so the web tests (node --test) can load this module too.
-import { fieldApplies, kindOf } from '../config/reporting.js';
+import { SOURCE_NAMES, fieldApplies, kindOf } from '../config/reporting.js';
 
 const AMOUNT = /^(\d{1,12})(?:\.(\d{1,2}))?$/;
 
@@ -67,8 +67,55 @@ export function toData(kind, values) {
   return data;
 }
 
+/** The link a publication keeps to a research-data candidate: its sources' own record ids. */
+export function linkTo(candidate) {
+  return {
+    records: candidate.records.map(({ source_system, source_record_id }) => ({ source_system, source_record_id })),
+  };
+}
+
+/** Form values taken from a research-data candidate: only the values it actually has. */
+export function valuesFrom(candidate) {
+  const values = { title: candidate.title, publication_type: candidate.publication_type };
+  if (candidate.year) values.year = String(candidate.year);
+  if (candidate.doi) values.doi = candidate.doi;
+  if (candidate.url) values.url = candidate.url;
+  if (candidate.authors?.length) values.authors = candidate.authors.map((name) => ({ name, orcid: '' }));
+  if (candidate.venue && candidate.publication_type === 'journal_article') values.journal = candidate.venue;
+  if (candidate.venue && candidate.publication_type === 'conference_paper') values.proceedings_title = candidate.venue;
+  return values;
+}
+
+const shownValue = (value) =>
+  Array.isArray(value) ? value.map((a) => String(a?.name ?? '').trim()).filter(Boolean).join('; ') : String(value ?? '').trim();
+
+/** The labels of the filled-in fields that `proposed` would change, so staff confirm first. */
+export function wouldReplace(current, proposed, kind = 'publication') {
+  return kindOf(kind)
+    .fields.filter((field) => field.name in proposed)
+    .filter((field) => {
+      const now = shownValue(current[field.name]);
+      return now !== '' && now.toLowerCase() !== shownValue(proposed[field.name]).toLowerCase();
+    })
+    .map((field) => field.label);
+}
+
+/** "OpenAlex, ORCID": the sources a linked publication was found in. */
+export function linkSummary(match) {
+  const names = (match?.records ?? []).map((r) => SOURCE_NAMES[r.source_system] ?? r.source_system);
+  return [...new Set(names)].join(', ');
+}
+
 /** The rows that describe a record: [label, text] for every value it holds. */
 export function describe(kind, data) {
+  const rows = describeFields(kind, data);
+  if (kind === 'publication') {
+    rows.push(['Research data', data.source_match ? `Linked to ${linkSummary(data.source_match)}` : 'Entered by hand']);
+  }
+  return rows;
+}
+
+function describeFields(kind, data) {
   return kindOf(kind)
     .fields.filter((field) => fieldApplies(field, data))
     .filter((field) => data[field.name] !== undefined && data[field.name] !== null && data[field.name] !== '')
