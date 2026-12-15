@@ -19,7 +19,7 @@ A record the person may not see is reported as missing, so ids cannot be probed.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -251,7 +251,13 @@ class ReportingService:
         if existing is not None and existing.entry_id != own:
             raise DuplicateActivityError(existing.entry_id, kind)
 
-    def _mine_to_change(self, principal: Principal, entry_id: str) -> Entry:
+    def _mine_to_change(
+        self,
+        principal: Principal,
+        entry_id: str,
+        statuses: Collection[EntryStatus] = EDITABLE,
+        refusal: str = "Only a draft or a returned record can be changed.",
+    ) -> Entry:
         entry = self.entry(principal, entry_id)
         if entry.author_id != principal.user_id:
             raise PermissionDeniedError("Only the person who entered this record can change it.")
@@ -265,8 +271,8 @@ class ReportingService:
         )
         if entry.department_id not in self._held(principal, *roles):
             raise PermissionDeniedError("You no longer report for that department.")
-        if entry.status not in EDITABLE:
-            raise ConflictError("Only a draft or a returned record can be changed.")
+        if entry.status not in statuses:
+            raise ConflictError(refusal)
         self._require_open(entry.school_id, entry.period)
         return entry
 
@@ -339,10 +345,38 @@ class ReportingService:
         event = self._event(principal, action, "entry", entry_id, _snapshot(old), _snapshot(new))
         return self._save(old, new, version, event)
 
+    def withdraw(self, principal: Principal, entry_id: str, *, version: int) -> Entry:
+        """Take a submitted record back to a draft, before anyone has reviewed it.
+
+        Only the author can, and not once the quarter is locked. If a reviewer decides at the
+        same moment, the version check lets exactly one of them win.
+        """
+        old = self._mine_to_change(
+            principal,
+            entry_id,
+            {EntryStatus.SUBMITTED},
+            "Only a record that is waiting for approval can be withdrawn.",
+        )
+        new = replace(
+            old,
+            status=EntryStatus.DRAFT,
+            submitted_at=None,
+            updated_at=self._clock(),
+            version=old.version + 1,
+        )
+        event = self._event(
+            principal, "WITHDRAW", "entry", entry_id, _snapshot(old), _snapshot(new)
+        )
+        return self._save(old, new, version, event)
+
     def delete(self, principal: Principal, entry_id: str, *, version: int) -> None:
-        old = self._mine_to_change(principal, entry_id)
-        if old.status is not EntryStatus.DRAFT:
-            raise ConflictError("Only a draft can be deleted.")
+        """Delete a draft or a returned record. Submitted and approved records are not deleted."""
+        old = self._mine_to_change(
+            principal,
+            entry_id,
+            EDITABLE,
+            "Only a draft or a returned record can be deleted. Withdraw a submitted one first.",
+        )
         event = self._event(principal, "DELETE", "entry", entry_id, before=_snapshot(old))
         if not self._store.delete_entry(entry_id, version, event):
             raise ConflictError("This record changed since you opened it. Reload and try again.")

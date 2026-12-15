@@ -290,11 +290,77 @@ def test_someone_who_left_the_department_cannot_edit_what_they_entered(world: Wo
         world.service.submit(world.author, draft.entry_id, version=draft.version)
 
 
-def test_only_a_draft_can_be_deleted(world: World) -> None:
+def test_a_draft_or_returned_record_can_be_deleted_but_not_a_submitted_one(
+    world: World,
+) -> None:
     draft = world.create()
     world.service.delete(world.author, draft.entry_id, version=1)
     with pytest.raises(NotFoundError):
         world.service.entry(world.author, draft.entry_id)
+
+    sent = world.submitted(data={**PAPER, "doi": "10.1000/two"})
+    with pytest.raises(ConflictError, match="Withdraw"):
+        world.service.delete(world.author, sent.entry_id, version=sent.version)
+    returned = world.service.review(
+        world.head, sent.entry_id, version=sent.version, approve=False, note="Add the DOI."
+    )
+    world.service.delete(world.author, returned.entry_id, version=returned.version)
+    with pytest.raises(NotFoundError):
+        world.service.entry(world.author, returned.entry_id)
+    assert [e.action for e in world.service.audit(world.admin)][0] == "DELETE"
+
+
+def test_the_author_can_withdraw_a_submitted_record_until_it_is_reviewed(world: World) -> None:
+    sent = world.submitted()
+    assert world.service.entry(world.head, sent.entry_id).status is EntryStatus.SUBMITTED
+    for who in (world.coauthor, world.head, world.dean, world.admin):
+        with pytest.raises((PermissionDeniedError, NotFoundError)):
+            world.service.withdraw(who, sent.entry_id, version=sent.version)
+    with pytest.raises(ConflictError):  # a stale version
+        world.service.withdraw(world.author, sent.entry_id, version=sent.version - 1)
+
+    back = world.service.withdraw(world.author, sent.entry_id, version=sent.version)
+    assert back.status is EntryStatus.DRAFT and back.submitted_at is None
+    assert back.version == sent.version + 1
+    with pytest.raises(NotFoundError):  # a draft is private again
+        world.service.entry(world.head, sent.entry_id)
+    event = world.service.audit(world.admin)[0]
+    assert (event.action, event.actor_id) == ("WITHDRAW", "author")
+    assert event.before["status"] == "submitted" and event.after["status"] == "draft"
+
+    again = world.service.submit(world.author, sent.entry_id, version=back.version)
+    assert again.status is EntryStatus.SUBMITTED  # and it can go round again
+
+
+def test_a_reviewed_record_cannot_be_withdrawn(world: World) -> None:
+    sent = world.submitted()
+    approved = world.service.review(world.head, sent.entry_id, version=sent.version, approve=True)
+    with pytest.raises(ConflictError, match="waiting for approval"):
+        world.service.withdraw(world.author, sent.entry_id, version=approved.version)
+    draft = world.create(data={**PAPER, "doi": "10.1000/draft"})
+    with pytest.raises(ConflictError, match="waiting for approval"):
+        world.service.withdraw(world.author, draft.entry_id, version=draft.version)
+
+
+def test_a_review_and_a_withdrawal_at_the_same_moment_have_one_winner(world: World) -> None:
+    sent = world.submitted()
+    world.service.withdraw(world.author, sent.entry_id, version=sent.version)
+    with pytest.raises(NotFoundError):  # the head can no longer even see it
+        world.service.review(world.head, sent.entry_id, version=sent.version, approve=True)
+    other = world.submitted(data={**PAPER, "doi": "10.1000/race"})
+    world.service.review(world.head, other.entry_id, version=other.version, approve=True)
+    with pytest.raises(ConflictError):  # the review won
+        world.service.withdraw(world.author, other.entry_id, version=other.version)
+
+
+def test_a_locked_quarter_blocks_withdrawing_and_deleting(world: World) -> None:
+    sent = world.submitted()
+    draft = world.create(data={**PAPER, "doi": "10.1000/locked"})
+    world.service.set_period_status(world.dean, Q4, SCHOOL.unit_id, PeriodStatus.LOCKED)
+    with pytest.raises(ConflictError, match="locked"):
+        world.service.withdraw(world.author, sent.entry_id, version=sent.version)
+    with pytest.raises(ConflictError, match="locked"):
+        world.service.delete(world.author, draft.entry_id, version=draft.version)
 
 
 # --- review --------------------------------------------------
@@ -615,7 +681,14 @@ def test_the_workflow_over_the_api(api) -> None:
     sent = staff.post(f"{path}/submit", json={"version": 1})
     assert sent.json()["status"] == "submitted"
     assert admin.get(path).status_code == 200
-    assert staff.delete(path, params={"version": 2}).status_code == 409
+    assert staff.delete(path, params={"version": 2}).status_code == 409  # withdraw it first
+    assert admin.post(f"{path}/withdraw", json={"version": 2}).status_code in (403, 404)
+    back = staff.post(f"{path}/withdraw", json={"version": 2})
+    assert back.status_code == 200 and back.json()["status"] == "draft"
+    assert admin.get(path).status_code == 404  # private again
+    assert staff.post(f"{path}/withdraw", json={"version": 3}).status_code == 409
+    assert staff.delete(path, params={"version": 3}).status_code == 204
+    assert staff.get(path).status_code == 404
 
 
 def test_the_api_refuses_identity_and_unknown_fields_in_a_request(api) -> None:

@@ -280,6 +280,14 @@ def build_reporting_router() -> APIRouter:
             service.submit(principal, entry_id, version=body.version), principal, service
         )
 
+    @router.post("/entries/{entry_id}/withdraw", dependencies=limited)
+    def withdraw(
+        entry_id: str, body: VersionIn, principal: Reader, service: Reporting
+    ) -> dict[str, Any]:
+        """Take a record that is waiting for approval back to a draft."""
+        withdrawn = service.withdraw(principal, entry_id, version=body.version)
+        return entry_out(withdrawn, principal, service)
+
     @router.post("/entries/{entry_id}/review", dependencies=limited)
     def review(
         entry_id: str, body: ReviewIn, principal: Reader, service: Reporting
