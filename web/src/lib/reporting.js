@@ -1,5 +1,6 @@
 /** Pure helpers for the quarterly reporting screens: money, form values and quarters. */
-import { kindOf } from '@/config/reporting';
+// A relative import, so the web tests (node --test) can load this module too.
+import { fieldApplies, kindOf } from '../config/reporting.js';
 
 const AMOUNT = /^(\d{1,12})(?:\.(\d{1,2}))?$/;
 
@@ -31,6 +32,8 @@ export function toForm(kind, data = {}) {
     const value = data[field.name];
     if (field.type === 'money') {
       values[field.name] = { currency: value?.currency ?? 'ZMW', amount: value ? fromMinor(value.amount_minor) : '' };
+    } else if (field.type === 'authors') {
+      values[field.name] = (value ?? []).map((author) => ({ name: author.name, orcid: author.orcid ?? '' }));
     } else {
       values[field.name] = value ?? (field.type === 'select' ? undefined : '');
     }
@@ -38,12 +41,22 @@ export function toForm(kind, data = {}) {
   return values;
 }
 
-/** The API's `data` from form values: blank optional values are left out. */
+/**
+ * The API's `data` from form values: blank optional values are left out, and so are the details
+ * of another kind of publication (a journal typed before switching to "Book", say).
+ */
 export function toData(kind, values) {
   const data = {};
   for (const field of kindOf(kind).fields) {
+    if (!fieldApplies(field, values)) continue;
     const value = values[field.name];
-    if (field.type === 'money') {
+    if (field.type === 'authors') {
+      const authors = (value ?? [])
+        .map((author) => ({ name: String(author?.name ?? '').trim(), orcid: String(author?.orcid ?? '').trim() }))
+        .filter((author) => author.name)
+        .map(({ name, orcid }) => (orcid ? { name, orcid } : { name }));
+      if (authors.length) data[field.name] = authors;
+    } else if (field.type === 'money') {
       if (value?.amount?.trim()) data[field.name] = { currency: value.currency, amount_minor: toMinor(value.amount) };
     } else if (field.type === 'year' || (field.type === 'count' && String(value ?? '').trim() !== '')) {
       data[field.name] = Number(value);
@@ -57,9 +70,14 @@ export function toData(kind, values) {
 /** The rows that describe a record: [label, text] for every value it holds. */
 export function describe(kind, data) {
   return kindOf(kind)
-    .fields.filter((field) => data[field.name] !== undefined && data[field.name] !== null && data[field.name] !== '')
+    .fields.filter((field) => fieldApplies(field, data))
+    .filter((field) => data[field.name] !== undefined && data[field.name] !== null && data[field.name] !== '')
+    .filter((field) => !(Array.isArray(data[field.name]) && data[field.name].length === 0))
     .map((field) => {
       const value = data[field.name];
+      if (field.type === 'authors') {
+        return [field.label, value.map((author) => (author.orcid ? `${author.name} (ORCID ${author.orcid})` : author.name)).join('; ')];
+      }
       if (field.type === 'money') return [field.label, formatMoney(value)];
       if (field.type === 'select') return [field.label, field.options.find((o) => o.value === value)?.label ?? value];
       return [field.label, String(value)];

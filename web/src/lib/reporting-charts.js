@@ -9,6 +9,8 @@
  */
 export const PALETTE = ['#2893B3', '#C2571A', '#6A4CE2', '#008A17', '#E24D8B'];
 export const PAIR = PALETTE.slice(0, 2);
+/** "Other" is drawn neutral, so the named kinds keep the five checked colours (the exports too). */
+export const OTHER = '#8C8C8C';
 
 const bar = { type: 'bar', barMaxWidth: 18, itemStyle: { borderRadius: 2 } };
 const grid = { left: 8, right: 24, top: 40, bottom: 8, containLabel: true };
@@ -83,7 +85,11 @@ export function publicationsOption(types) {
         itemStyle: { borderColor: 'transparent', borderWidth: 2 },
         label: { show: false },
         data: types
-          .map((row, index) => ({ name: row.label, value: row.count, itemStyle: { color: PALETTE[index % PALETTE.length] } }))
+          .map((row, index) => ({
+            name: row.label,
+            value: row.count,
+            itemStyle: { color: row.type === 'other' ? OTHER : PALETTE[index % PALETTE.length] },
+          }))
           .filter((slice) => slice.value),
       },
     ],

@@ -1271,6 +1271,7 @@ def test_the_workbook_has_a_summary_then_a_sheet_for_each_part(world: World) -> 
         "Part H",
         "Part I",
         "Part J",
+        "Theses",
         "Other publications",
         "Plans",
     ]

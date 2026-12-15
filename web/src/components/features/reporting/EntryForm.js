@@ -3,8 +3,9 @@
 import { useState } from 'react';
 import { Alert, App, Button, Form, Input, Modal, Select, Space } from 'antd';
 import { bff } from '@/components/features/explore/client';
-import { CURRENCIES, KINDS, kindOf } from '@/config/reporting';
+import { CURRENCIES, KINDS, fieldApplies, kindOf } from '@/config/reporting';
 import { toData, toForm, toMinor } from '@/lib/reporting';
+import AuthorList from './AuthorList';
 
 const amountRule = {
   validator: (_, value) =>
@@ -32,6 +33,7 @@ const countRule = {
 };
 
 function Field({ field }) {
+  if (field.type === 'authors') return <AuthorList field={field} />;
   const text = !['select', 'count'].includes(field.type);
   const required = field.required ? [{ required: true, whitespace: text, message: `${field.label} is needed` }] : [];
   if (field.type === 'money') {
@@ -78,6 +80,8 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
   const [kind, setKind] = useState(entry?.kind ?? 'publication');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState(null);
+  // A publication shows the details of the kind chosen (a journal for an article, say).
+  const publicationType = Form.useWatch('publication_type', form);
 
   const initial = (next) => toForm(next, entry?.data ?? (next === 'publication' ? { year: period.year } : {}));
 
@@ -104,7 +108,7 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
   };
 
   const save = (values) => {
-    const data = toData(kind, values);
+    const data = toData(kind, { ...values, publication_type: values.publication_type ?? publicationType });
     return run(
       () =>
         entry
@@ -128,7 +132,7 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
       onOk={() => form.submit()}
       okText={entry ? 'Save changes' : 'Save draft'}
       confirmLoading={saving}
-      width={640}
+      width={kind === 'publication' ? 760 : 640}
     >
       <Form form={form} layout="vertical" initialValues={initial(kind)} onFinish={save} scrollToFirstError>
         {!entry && (
@@ -136,9 +140,11 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
             <Select value={kind} onChange={changeKind} options={KINDS.filter((k) => isHead || !k.headOnly).map(({ value, label }) => ({ value, label }))} aria-label="Kind of record" />
           </Form.Item>
         )}
-        {kindOf(kind).fields.map((field) => (
-          <Field key={`${kind}-${field.name}`} field={field} />
-        ))}
+        {kindOf(kind)
+          .fields.filter((field) => fieldApplies(field, { publication_type: publicationType }))
+          .map((field) => (
+            <Field key={`${kind}-${field.name}`} field={field} />
+          ))}
       </Form>
       {problem && (
         <Alert

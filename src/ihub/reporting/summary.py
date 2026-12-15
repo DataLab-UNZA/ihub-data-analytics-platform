@@ -48,6 +48,7 @@ PUBLICATION_LABELS = {
     PublicationType.CONFERENCE_PAPER: "Conference paper",
     PublicationType.BOOK: "Book",
     PublicationType.BOOK_CHAPTER: "Book chapter",
+    PublicationType.THESIS: "Thesis",
     PublicationType.OTHER: "Other",
 }
 FUNDING_LABELS = {

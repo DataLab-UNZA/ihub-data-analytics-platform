@@ -28,6 +28,7 @@ _TYPES = {
     "Conference paper": PublicationType.CONFERENCE_PAPER,
     "Book": PublicationType.BOOK,
     "Book chapter": PublicationType.BOOK_CHAPTER,
+    "Dissertation": PublicationType.THESIS,
 }
 
 

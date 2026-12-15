@@ -3117,6 +3117,9 @@ a.bar-list__label {
 
 .reporting-suggestions__title { font-size: 13.5px; overflow-wrap: anywhere; }
 .reporting-suggestions__side { display: grid; justify-items: end; gap: 6px; }
+.reporting-authors { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.reporting-authors li { display: grid; grid-template-columns: 20px 2fr 1.2fr repeat(3, auto); gap: 6px; align-items: center; }
+.reporting-authors__position { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
 
 .reporting-assign {
   display: grid;
