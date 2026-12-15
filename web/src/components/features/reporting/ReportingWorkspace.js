@@ -114,12 +114,27 @@ export default function ReportingWorkspace({ me, oversees, start }) {
 
   const myActions = (entry) => {
     if (!entry.mine) return <span className="reporting-help">Entered by {entry.author ?? 'a colleague'}</span>;
-    if (locked || !EDITABLE.has(entry.status) || !reportsIn.has(entry.department_id)) return null;
+    if (locked || !reportsIn.has(entry.department_id)) return null;
+    if (entry.status === 'submitted') {
+      return (
+        <Popconfirm
+          title="Take it back to a draft?"
+          description="Your head of department will no longer see it until you submit it again."
+          okText="Withdraw"
+          onConfirm={() => act(entry.entry_id, () => post(`entries/${entry.entry_id}/withdraw`, { version: entry.version }), 'Withdrawn. It is a draft again.')}
+        >
+          <Button size="small" loading={busy === entry.entry_id}>
+            Withdraw
+          </Button>
+        </Popconfirm>
+      );
+    }
+    if (!EDITABLE.has(entry.status)) return null;
     return (
       <>
         <Popconfirm
           title="Submit for approval?"
-          description="You cannot change it while it waits."
+          description="You can still withdraw it until it has been reviewed."
           okText="Submit"
           onConfirm={() => act(entry.entry_id, () => post(`entries/${entry.entry_id}/submit`, { version: entry.version }), 'Submitted for approval.')}
         >
@@ -130,18 +145,17 @@ export default function ReportingWorkspace({ me, oversees, start }) {
         <Button size="small" onClick={() => setEditing({ entry })}>
           Edit
         </Button>
-        {entry.status === 'draft' && (
-          <Popconfirm
-            title="Delete this draft?"
-            okText="Delete"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => act(entry.entry_id, () => bff(`reporting/entries/${entry.entry_id}?version=${entry.version}`, { method: 'DELETE' }), 'Draft deleted.')}
-          >
-            <Button size="small" danger>
-              Delete
-            </Button>
-          </Popconfirm>
-        )}
+        <Popconfirm
+          title="Delete this record?"
+          description="It is removed for good. The deletion is logged."
+          okText="Delete"
+          okButtonProps={{ danger: true }}
+          onConfirm={() => act(entry.entry_id, () => bff(`reporting/entries/${entry.entry_id}?version=${entry.version}`, { method: 'DELETE' }), 'Record deleted.')}
+        >
+          <Button size="small" danger>
+            Delete
+          </Button>
+        </Popconfirm>
       </>
     );
   };
