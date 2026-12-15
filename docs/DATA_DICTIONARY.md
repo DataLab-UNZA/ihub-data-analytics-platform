@@ -209,6 +209,10 @@ Authorships come from OpenAlex, plus the name-only authors from the repository a
 | `source_record_id` | VARCHAR | attribute | The record's ID in its source: OpenAlex work ID, repository OAI identifier, OJS OAI identifier, or `<ORCID iD>:<put-code>` for an ORCID work. |
 | `source_url` | VARCHAR | attribute | The record's page in its source. Repository links point to `https://rims.unza.ac.zm/handle/...`. |
 | `match_rule` | VARCHAR | attribute | How the record was matched to the publication: `doi`, `title_year_to_doi` (no DOI, but its title and year point to exactly one DOI), `title_year` (title, year and first-author surname) or `single_record`. |
+| `title` | VARCHAR | attribute | The title as this source gives it. It can differ from `dim_publication.title`, which comes from the highest-priority source. |
+| `doi` | VARCHAR | attribute | The DOI as this source gives it, normalised (lower case, no prefix); NULL when this source gives none. |
+| `year` | INTEGER | attribute | The year as this source gives it; NULL when this source gives none. |
+| `venue_name` | VARCHAR | attribute | The journal or venue as this source names it; NULL when it names none. Quarterly reporting shows these four columns side by side when sources disagree (ADR-026). |
 
 ### `bridge_publication_topic`
 

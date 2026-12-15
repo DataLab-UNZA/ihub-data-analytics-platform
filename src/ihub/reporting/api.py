@@ -13,14 +13,16 @@ from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from ihub.auth.api import require
-from ihub.auth.errors import AuthError
+from ihub.auth.errors import AuthError, InvalidRequestError
 from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
 from ihub.reporting import export_docx, export_pdf, export_pptx, export_xlsx
 from ihub.reporting.limits import RateLimiter
+from ihub.reporting.matching import MatchQuery
 from ihub.reporting.models import (
     Assignment,
     Entry,
@@ -30,7 +32,8 @@ from ihub.reporting.models import (
     PeriodStatus,
     UnitRole,
 )
-from ihub.reporting.payloads import title_of
+from ihub.reporting.payloads import normalise_doi, title_of
+from ihub.reporting.pdf_details import MAX_PDF_BYTES
 from ihub.reporting.service import ReportingService
 from ihub.reporting.summary import summarise
 
@@ -185,6 +188,77 @@ def build_reporting_router() -> APIRouter:
             principal, period=Period(year, quarter), department_id=department_id, search=q
         )
         return [{**asdict(item), "existing_entry_id": existing} for item, existing in found]
+
+    @router.get("/authors")
+    def authors(
+        principal: Reader,
+        service: Reporting,
+        q: Annotated[str, Query(max_length=100)] = "",
+    ) -> list[dict[str, Any]]:
+        """Authors in the research data whose name contains ``q``, suggested while typing."""
+        return [asdict(author) for author in service.author_suggestions(principal, q)]
+
+    pdf_reads = RateLimiter(limit=10)  # reading a PDF is costly; ten a minute is plenty
+
+    def within_pdf_limit(principal: Reader) -> None:
+        pdf_reads.check(principal.user_id)
+
+    @router.post("/pdf-details", dependencies=[Depends(within_pdf_limit)])
+    async def pdf_details(
+        request: Request, principal: Reader, service: Reporting
+    ) -> dict[str, Any]:
+        """Details read from a publication's PDF, sent as the raw request body, for staff to
+        review before applying (ADR-027). The file is read in memory and never kept."""
+        too_large = InvalidRequestError("The PDF must be 20 MB or smaller.", reason="too_large")
+        if int(request.headers.get("content-length") or 0) > MAX_PDF_BYTES:
+            raise too_large
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_PDF_BYTES:
+                raise too_large
+            chunks.append(chunk)
+        details = await run_in_threadpool(service.pdf_details, principal, b"".join(chunks))
+        return {"pages": details.pages, "proposals": [asdict(p) for p in details.proposals]}
+
+    @router.get("/matches")
+    def matches(
+        principal: Reader,
+        service: Reporting,
+        year: Year,
+        quarter: Quarter,
+        department_id: Annotated[str, Query(max_length=200)],
+        title: Annotated[str, Query(max_length=500)] = "",
+        doi: Annotated[str, Query(max_length=200)] = "",
+        publication_year: Annotated[int | None, Query(ge=1900, le=2100)] = None,
+        first_author: Annotated[str, Query(max_length=300)] = "",
+        editing: Annotated[str | None, Query(max_length=100)] = None,
+    ) -> dict[str, Any]:
+        """Publications in the harvested research data that may be the one being entered, and
+        records of this quarter that may already report it (ADR-026). Nothing is fetched."""
+        query = MatchQuery(
+            doi=normalise_doi(doi),
+            title=title,
+            year=publication_year,
+            first_author=first_author,
+        )
+        result, existing, duplicates = service.matches(
+            principal,
+            period=Period(year, quarter),
+            department_id=department_id,
+            query=query,
+            editing=editing,
+        )
+        return {
+            "available": result.available,
+            "searched": result.searched,
+            "not_searched": result.not_searched,
+            "candidates": [
+                {**asdict(candidate), "existing_entry_id": existing.get(position)}
+                for position, candidate in enumerate(result.candidates)
+            ],
+            "possible_duplicates": duplicates,
+        }
 
     @router.get("/summary")
     def summary(

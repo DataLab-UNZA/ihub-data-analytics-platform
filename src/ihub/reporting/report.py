@@ -522,6 +522,9 @@ def build_report(
                 for d in _of(entries, u, EntryKind.INNOVATION)
             ],
         ),
+        # The university's form has no part for theses, so, like other publications, they
+        # follow its lettered parts unlettered.
+        publications("Theses", "Theses", "thesis"),
         publications("Other publications", "Other publications", "other"),
         plans,
     ]

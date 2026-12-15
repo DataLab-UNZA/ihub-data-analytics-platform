@@ -32,6 +32,7 @@ class PublicationType(StrEnum):
     CONFERENCE_PAPER = "conference_paper"
     BOOK = "book"
     BOOK_CHAPTER = "book_chapter"
+    THESIS = "thesis"
     OTHER = "other"
 
 
@@ -98,7 +99,24 @@ def _doi(text: str) -> str:
     return bare.lower()
 
 
+def _orcid(text: str) -> str:
+    bare = re.sub(r"^https?://orcid\.org/", "", text.strip(), flags=re.IGNORECASE)
+    if not re.fullmatch(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", bare):
+        raise ValueError("An ORCID iD looks like 0000-0002-1825-0097.")
+    return bare
+
+
+def _isbn(text: str) -> str:
+    bare = re.sub(r"[\s-]", "", text.strip().upper()).removeprefix("ISBN")
+    if not re.fullmatch(r"\d{9}[\dX]|\d{13}", bare):
+        raise ValueError("An ISBN has 10 or 13 digits, such as 978-9982-03-123-4.")
+    return bare
+
+
 Title = Annotated[str, Field(max_length=500), AfterValidator(_required)]
+Detail = Annotated[str, Field(max_length=50), AfterValidator(_clean)]
+Orcid = Annotated[str, Field(max_length=60), AfterValidator(_orcid)]
+Isbn = Annotated[str, Field(max_length=30), AfterValidator(_isbn)]
 Name = Annotated[str, Field(max_length=300), AfterValidator(_required)]
 ShortText = Annotated[str, Field(max_length=300), AfterValidator(_clean)]
 LongText = Annotated[str, Field(max_length=4000), AfterValidator(_clean)]
@@ -120,13 +138,117 @@ class Money(_Payload):
     amount_minor: int = Field(ge=0, le=10**14, strict=True)
 
 
+class PublicationAuthor(_Payload):
+    """One author, in the order the publication lists them. Anyone may be named, at UNZA or not."""
+
+    name: Name
+    orcid: Orcid | None = None
+
+
+class SourceSystem(StrEnum):
+    """The harvested sources a reported publication can be linked to (the source_systems seed)."""
+
+    OPENALEX = "openalex"
+    ORCID = "orcid"
+    DSPACE = "dspace_oai"
+    OJS = "ojs"
+
+
+class SourceRecord(_Payload):
+    """One harvested record, named by its source's own id: stable across rebuilds of the mart,
+    unlike the mart's publication key (ADR-026)."""
+
+    source_system: SourceSystem
+    source_record_id: Annotated[str, Field(min_length=1, max_length=300), AfterValidator(_required)]
+    url: Link | None = None
+
+
+class SourceMatch(_Payload):
+    """The research-data publication that staff chose as the one they report."""
+
+    records: list[SourceRecord] = Field(min_length=1, max_length=20)
+
+
+#: The details that belong to each kind of publication, besides those every publication has.
+#: The form (web/src/config/reporting.js) shows the same fields for each kind.
+TYPE_FIELDS: dict[PublicationType, frozenset[str]] = {
+    PublicationType.JOURNAL_ARTICLE: frozenset(
+        {"journal", "volume", "issue", "pages", "publisher"}
+    ),
+    PublicationType.BOOK: frozenset({"publisher", "isbn", "edition", "volume", "pages"}),
+    PublicationType.BOOK_CHAPTER: frozenset(
+        {"book_title", "editors", "volume", "pages", "publisher", "isbn"}
+    ),
+    PublicationType.CONFERENCE_PAPER: frozenset(
+        {
+            "conference_name",
+            "proceedings_title",
+            "conference_location",
+            "volume",
+            "issue",
+            "pages",
+            "publisher",
+        }
+    ),
+    PublicationType.THESIS: frozenset({"institution"}),
+    PublicationType.OTHER: frozenset({"publisher"}),
+}
+TYPE_SPECIFIC = frozenset().union(*TYPE_FIELDS.values())
+
+
 class Publication(_Payload):
+    """A publication: what every kind has, its authors in order, and the details of its kind.
+
+    Every detail is optional, so publications entered before these fields existed stay valid.
+    A detail of another kind (a journal for a book, say) is refused rather than kept unseen.
+    """
+
     title: Title
     publication_type: PublicationType
     year: int = Field(ge=1900, le=2100)
+    #: The full date, where known: it shows which quarter a publication belongs to.
+    publication_date: date | None = None
     doi: Doi | None = None
     url: Link | None = None
     citation: LongText = ""
+    authors: list[PublicationAuthor] = Field(default_factory=list, max_length=200)
+    # journal articles
+    journal: ShortText = ""
+    # volume, issue and pages, for the kinds that have them (TYPE_FIELDS)
+    volume: Detail = ""
+    issue: Detail = ""
+    pages: Detail = ""
+    # books and chapters
+    publisher: ShortText = ""
+    isbn: Isbn | None = None
+    edition: Detail = ""
+    book_title: ShortText = ""
+    editors: ShortText = ""
+    # theses
+    institution: ShortText = ""
+    # conference papers
+    conference_name: ShortText = ""
+    proceedings_title: ShortText = ""
+    conference_location: ShortText = ""
+    #: The harvested publication chosen as this one, if any. None: entered by hand.
+    source_match: SourceMatch | None = None
+
+    @model_validator(mode="after")
+    def _date_in_the_year(self) -> Publication:
+        if self.publication_date and self.publication_date.year != self.year:
+            raise ValueError("The date published is not in the year published.")
+        return self
+
+    @model_validator(mode="after")
+    def _details_fit_the_kind(self) -> Publication:
+        allowed = TYPE_FIELDS[self.publication_type]
+        stray = sorted(
+            name for name in TYPE_SPECIFIC - allowed if getattr(self, name) not in ("", None)
+        )
+        if stray:
+            kind = self.publication_type.value.replace("_", " ")
+            raise ValueError(f"{', '.join(stray)} does not apply to a {kind}.")
+        return self
 
 
 class _Dated(_Payload):
@@ -242,6 +364,24 @@ def parse(kind: EntryKind, data: dict[str, Any]) -> _Payload:
 def _words(text: str) -> str:
     """Lower-case letters and digits only, so punctuation and spacing never hide a duplicate."""
     return re.sub(r"[^a-z0-9]+", "", text.casefold())
+
+
+def normalise_doi(text: str | None) -> str | None:
+    """A DOI as stored (10.x/y, lower case), or None when ``text`` is not one."""
+    if not text:
+        return None
+    try:
+        return _doi(text)
+    except ValueError:
+        return None
+
+
+def publication_keys(doi: str | None, title: str) -> list[str]:
+    """The duplicate keys a publication with this DOI and title could be stored under."""
+    keys = [f"doi:{doi}"] if doi else []
+    if _words(title):
+        keys.append(f"title:{_words(title)}")
+    return keys
 
 
 def dedupe_key(payload: _Payload) -> str | None:

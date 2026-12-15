@@ -1,10 +1,14 @@
 /** Browser-side calls to the API through the /bff proxy (the token never reaches the browser). */
 
-export async function bff(path, { method = 'GET', body } = {}) {
+export async function bff(path, { method = 'GET', body, file } = {}) {
+  // `file` (a Blob) is sent as it is, as the raw request body; `body` is sent as JSON.
+  let headers;
+  if (file) headers = { 'Content-Type': file.type || 'application/octet-stream' };
+  else if (body) headers = { 'Content-Type': 'application/json' };
   const response = await fetch(`/bff/${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers,
+    body: file ?? (body ? JSON.stringify(body) : undefined),
     cache: 'no-store',
   });
   if (response.status === 401) {

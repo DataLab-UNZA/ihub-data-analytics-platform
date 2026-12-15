@@ -22,6 +22,8 @@ from ihub.reporting.report import Chart, Report
 #: Validated categorical order; the first two are the dashboard's pair.
 PALETTE = ("#2893B3", "#C2571A", "#6A4CE2", "#008A17", "#E24D8B")
 INK, MUTED, GRID, SURFACE = "#222222", "#666666", "#DDDDDD", "#FFFFFF"
+#: "Other" is drawn neutral, so the named kinds keep the five checked colours (the dashboard too).
+OTHER, OTHER_LABEL = "#8C8C8C", "Other"
 SIZE = (8.0, 4.5)  # inches
 DPI = 150
 
@@ -110,7 +112,9 @@ def _donut(chart: Chart):
     shown = [(i, label, v) for i, (label, v) in pairs if v]  # no wedge or label for an empty slice
     wedges, _ = axes.pie(
         [v for _, _, v in shown],
-        colors=[PALETTE[i % len(PALETTE)] for i, _, _ in shown],
+        colors=[
+            OTHER if label == OTHER_LABEL else PALETTE[i % len(PALETTE)] for i, label, _ in shown
+        ],
         startangle=90,
         counterclock=False,
         wedgeprops={"width": 0.38, "edgecolor": SURFACE, "linewidth": 2},

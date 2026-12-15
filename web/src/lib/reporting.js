@@ -1,5 +1,6 @@
 /** Pure helpers for the quarterly reporting screens: money, form values and quarters. */
-import { kindOf } from '@/config/reporting';
+// A relative import, so the web tests (node --test) can load this module too.
+import { PUBLICATION_FIELDS, SOURCE_NAMES, fieldApplies, kindOf } from '../config/reporting.js';
 
 const AMOUNT = /^(\d{1,12})(?:\.(\d{1,2}))?$/;
 
@@ -31,6 +32,8 @@ export function toForm(kind, data = {}) {
     const value = data[field.name];
     if (field.type === 'money') {
       values[field.name] = { currency: value?.currency ?? 'ZMW', amount: value ? fromMinor(value.amount_minor) : '' };
+    } else if (field.type === 'authors') {
+      values[field.name] = (value ?? []).map((author) => ({ name: author.name, orcid: author.orcid ?? '' }));
     } else {
       values[field.name] = value ?? (field.type === 'select' ? undefined : '');
     }
@@ -38,12 +41,22 @@ export function toForm(kind, data = {}) {
   return values;
 }
 
-/** The API's `data` from form values: blank optional values are left out. */
+/**
+ * The API's `data` from form values: blank optional values are left out, and so are the details
+ * of another kind of publication (a journal typed before switching to "Book", say).
+ */
 export function toData(kind, values) {
   const data = {};
   for (const field of kindOf(kind).fields) {
+    if (!fieldApplies(field, values)) continue;
     const value = values[field.name];
-    if (field.type === 'money') {
+    if (field.type === 'authors') {
+      const authors = (value ?? [])
+        .map((author) => ({ name: String(author?.name ?? '').trim(), orcid: String(author?.orcid ?? '').trim() }))
+        .filter((author) => author.name)
+        .map(({ name, orcid }) => (orcid ? { name, orcid } : { name }));
+      if (authors.length) data[field.name] = authors;
+    } else if (field.type === 'money') {
       if (value?.amount?.trim()) data[field.name] = { currency: value.currency, amount_minor: toMinor(value.amount) };
     } else if (field.type === 'year' || (field.type === 'count' && String(value ?? '').trim() !== '')) {
       data[field.name] = Number(value);
@@ -54,12 +67,116 @@ export function toData(kind, values) {
   return data;
 }
 
+/** The link a publication keeps to a research-data candidate: its sources' own record ids. */
+export function linkTo(candidate) {
+  return {
+    records: candidate.records.map(({ source_system, source_record_id }) => ({ source_system, source_record_id })),
+  };
+}
+
+/** Form values taken from a research-data candidate: only the values it actually has. */
+export function valuesFrom(candidate) {
+  const values = { title: candidate.title, publication_type: candidate.publication_type };
+  if (candidate.year) values.year = String(candidate.year);
+  if (candidate.doi) values.doi = candidate.doi;
+  if (candidate.url) values.url = candidate.url;
+  if (candidate.authors?.length) values.authors = candidate.authors.map((name) => ({ name, orcid: '' }));
+  if (candidate.venue && candidate.publication_type === 'journal_article') values.journal = candidate.venue;
+  if (candidate.venue && candidate.publication_type === 'conference_paper') values.proceedings_title = candidate.venue;
+  return values;
+}
+
+const shownValue = (value) =>
+  Array.isArray(value) ? value.map((a) => String(a?.name ?? '').trim()).filter(Boolean).join('; ') : String(value ?? '').trim();
+
+/** The labels of the filled-in fields that `proposed` would change, so staff confirm first. */
+export function wouldReplace(current, proposed, kind = 'publication') {
+  return kindOf(kind)
+    .fields.filter((field) => field.name in proposed)
+    .filter((field) => {
+      const now = shownValue(current[field.name]);
+      return now !== '' && now.toLowerCase() !== shownValue(proposed[field.name]).toLowerCase();
+    })
+    .map((field) => field.label);
+}
+
+/** "OpenAlex, ORCID": the sources a linked publication was found in. */
+export function linkSummary(match) {
+  const names = (match?.records ?? []).map((r) => SOURCE_NAMES[r.source_system] ?? r.source_system);
+  return [...new Set(names)].join(', ');
+}
+
+export const MAX_PDF_BYTES = 20 * 1024 * 1024;
+
+/** Why a file cannot be read for details, or null when it may be sent. */
+export function pdfProblem(file) {
+  if (!file) return 'Choose a PDF.';
+  const named = /\.pdf$/i.test(file.name ?? '');
+  if (!named && file.type !== 'application/pdf') return 'That file is not a PDF.';
+  if (!file.size) return 'The file is empty.';
+  if (file.size > MAX_PDF_BYTES) return 'The PDF must be 20 MB or smaller.';
+  return null;
+}
+
+const asFormValue = (field, value) => {
+  if (field === 'authors') return value.map((name) => ({ name, orcid: '' }));
+  if (field === 'year') return String(value);
+  return value;
+};
+
+/**
+ * The values read from a PDF, as rows to review against the form: each with its label, the
+ * value as shown, where it was found, and whether it can be applied. A field that already has
+ * a value is never replaced, and a detail of another kind of publication is never applied.
+ */
+export function pdfReview(proposals, current = {}) {
+  const type = proposals.find((p) => p.field === 'publication_type' && !shownValue(current.publication_type))?.value ?? current.publication_type;
+  return proposals
+    .map((proposal) => {
+      const field = PUBLICATION_FIELDS.find((f) => f.name === proposal.field);
+      if (!field) return null;
+      const shown =
+        field.type === 'select'
+          ? (field.options.find((o) => o.value === proposal.value)?.label ?? proposal.value)
+          : Array.isArray(proposal.value)
+            ? proposal.value.join('; ')
+            : String(proposal.value);
+      let blocked = null;
+      if (shownValue(current[field.name]) !== '') blocked = 'You already entered this; it is kept.';
+      else if (!fieldApplies(field, { publication_type: type })) blocked = 'Does not apply to this kind of publication.';
+      return { field: field.name, label: field.label, shown, source: proposal.source, value: asFormValue(field.name, proposal.value), blocked };
+    })
+    .filter(Boolean);
+}
+
+/** Form values for the chosen rows: only empty fields, never a value already entered. */
+export function pdfValues(rows, chosen, current = {}) {
+  const values = {};
+  for (const row of rows) {
+    if (chosen.includes(row.field) && !row.blocked && shownValue(current[row.field]) === '') values[row.field] = row.value;
+  }
+  return values;
+}
+
 /** The rows that describe a record: [label, text] for every value it holds. */
 export function describe(kind, data) {
+  const rows = describeFields(kind, data);
+  if (kind === 'publication') {
+    rows.push(['Research data', data.source_match ? `Linked to ${linkSummary(data.source_match)}` : 'Entered by hand']);
+  }
+  return rows;
+}
+
+function describeFields(kind, data) {
   return kindOf(kind)
-    .fields.filter((field) => data[field.name] !== undefined && data[field.name] !== null && data[field.name] !== '')
+    .fields.filter((field) => fieldApplies(field, data))
+    .filter((field) => data[field.name] !== undefined && data[field.name] !== null && data[field.name] !== '')
+    .filter((field) => !(Array.isArray(data[field.name]) && data[field.name].length === 0))
     .map((field) => {
       const value = data[field.name];
+      if (field.type === 'authors') {
+        return [field.label, value.map((author) => (author.orcid ? `${author.name} (ORCID ${author.orcid})` : author.name)).join('; ')];
+      }
       if (field.type === 'money') return [field.label, formatMoney(value)];
       if (field.type === 'select') return [field.label, field.options.find((o) => o.value === value)?.label ?? value];
       return [field.label, String(value)];
