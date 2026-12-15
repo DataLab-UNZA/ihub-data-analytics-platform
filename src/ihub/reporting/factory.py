@@ -9,7 +9,7 @@ from ihub.auth.service import AuthService
 from ihub.mart import org_units
 from ihub.reporting.models import Unit
 from ihub.reporting.service import ReportingService, UnitDirectory
-from ihub.reporting.suggestions import mart_publication_finder
+from ihub.reporting.suggestions import mart_author_finder, mart_publication_finder
 from ihub.settings import Settings
 from ihub.storage import reporting_store
 
@@ -46,4 +46,5 @@ def build_reporting_service(
         lambda user_id: auth_service().find_user(user_id) is not None,
         name_of=name_of,
         find_publications=mart_publication_finder(database_path),
+        find_authors=mart_author_finder(database_path),
     )

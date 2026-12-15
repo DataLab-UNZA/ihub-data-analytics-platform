@@ -1,4 +1,5 @@
-"""Read-only queries that suggest publications to people filing a quarterly report (ADR-019)."""
+"""Read-only queries that suggest publications and authors to people filing a quarterly report
+(ADR-019)."""
 
 from __future__ import annotations
 
@@ -49,3 +50,27 @@ def publications_matching(db_path: Path, text: str, year: int, limit: int) -> li
         + _ORDER
     )
     return _rows(db_path, sql, [year, pattern, pattern, limit])
+
+
+#: Placeholder authors the mart adds so every publication has a row (fact_authorship).
+PLACEHOLDER_AUTHORS = ("No author listed", "Unknown author")
+
+
+def authors_named(db_path: Path, text: str, limit: int) -> list[dict[str, Any]]:
+    """Authors whose name contains ``text`` (given in lower case without accents): UNZA's first,
+    then names that start with it. One row per name, with an ORCID iD where one is known."""
+    plain_name = "strip_accents(lower(author_name))"
+    sql = f"""
+        SELECT author_name, min(orcid_id) AS orcid, bool_or(is_unza_author) AS unza,
+               bool_or(starts_with({plain_name}, ?)) AS starts
+        FROM marts.dim_author
+        WHERE {plain_name} LIKE ? ESCAPE '\\' AND NOT list_contains(?, author_name)
+        GROUP BY author_name
+        ORDER BY unza DESC, starts DESC, author_name
+        LIMIT ?
+    """
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    rows = fetch(db_path, sql, [text, f"%{escaped}%", list(PLACEHOLDER_AUTHORS), limit])
+    return [
+        {"name": str(name), "orcid": orcid, "unza": bool(unza)} for name, orcid, unza, _ in rows
+    ]

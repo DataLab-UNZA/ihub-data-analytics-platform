@@ -3120,6 +3120,7 @@ a.bar-list__label {
 .reporting-authors { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
 .reporting-authors li { display: grid; grid-template-columns: 20px 2fr 1.2fr repeat(3, auto); gap: 6px; align-items: center; }
 .reporting-authors__position { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.reporting-author-option { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 .reporting-assign {
   display: grid;

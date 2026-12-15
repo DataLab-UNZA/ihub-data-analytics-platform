@@ -7,17 +7,21 @@ The research data records the year of a publication, not its quarter.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ihub.mart import reporting, staff_links
+from ihub.mart._duckdb import MartUnavailableError
 from ihub.reporting.payloads import PublicationType
 from ihub.staff.names import name_words
 
 MAX_SUGGESTIONS = 50
 MIN_SEARCH = 3
+MAX_AUTHOR_SUGGESTIONS = 10
+MIN_AUTHOR_SEARCH = 2
 
 #: Research-mart publication types -> the reporting types. Anything else is "other".
 _TYPES = {
@@ -43,6 +47,43 @@ class Suggestion:
 
 #: (the person's name or None, year, search text) -> suggestions.
 PublicationFinder = Callable[[str | None, int, str], list[Suggestion]]
+
+
+@dataclass(frozen=True)
+class AuthorSuggestion:
+    """An author already in the research data, offered while a name is typed."""
+
+    name: str
+    orcid: str | None
+    unza: bool
+
+
+#: Typed text -> authors whose name contains it.
+AuthorFinder = Callable[[str], list[AuthorSuggestion]]
+
+
+def plain(text: str) -> str:
+    """Lower case without accents, single-spaced, so "ALÍCE  m" finds "Alice Mwansa"."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    kept = "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
+    return " ".join(kept.split())
+
+
+def mart_author_finder(database_path: Callable[[], Path]) -> AuthorFinder:
+    """Authors in the research mart. Nothing is suggested, rather than an error shown, when the
+    research data is not there: a name can always be typed."""
+
+    def find(text: str) -> list[AuthorSuggestion]:
+        wanted = plain(text)
+        if len(wanted) < MIN_AUTHOR_SEARCH:
+            return []
+        try:
+            rows = reporting.authors_named(database_path(), wanted, MAX_AUTHOR_SUGGESTIONS)
+        except MartUnavailableError:
+            return []
+        return [AuthorSuggestion(**row) for row in rows]
+
+    return find
 
 
 def same_person(name: str, author: str) -> bool:

@@ -186,6 +186,15 @@ def build_reporting_router() -> APIRouter:
         )
         return [{**asdict(item), "existing_entry_id": existing} for item, existing in found]
 
+    @router.get("/authors")
+    def authors(
+        principal: Reader,
+        service: Reporting,
+        q: Annotated[str, Query(max_length=100)] = "",
+    ) -> list[dict[str, Any]]:
+        """Authors in the research data whose name contains ``q``, suggested while typing."""
+        return [asdict(author) for author in service.author_suggestions(principal, q)]
+
     @router.get("/summary")
     def summary(
         principal: Reader,

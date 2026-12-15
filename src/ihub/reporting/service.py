@@ -55,7 +55,7 @@ from ihub.reporting.models import (
 )
 from ihub.reporting.report import build_report
 from ihub.reporting.store import DuplicateEntryError, EntryQuery, ReportingStore
-from ihub.reporting.suggestions import PublicationFinder, Suggestion
+from ihub.reporting.suggestions import AuthorFinder, AuthorSuggestion, PublicationFinder, Suggestion
 from ihub.reporting.summary import Quarter
 
 #: Returns the units that report: the pilot school and its departments.
@@ -115,6 +115,7 @@ class ReportingService:
         clock: Callable[[], datetime] = _now,
         name_of: Callable[[str], str | None] = lambda _: None,
         find_publications: PublicationFinder = lambda name, year, search: [],
+        find_authors: AuthorFinder = lambda text: [],
     ) -> None:
         self._store = store
         self._units = units
@@ -122,6 +123,7 @@ class ReportingService:
         self._clock = clock
         self._name_of = name_of
         self._find_publications = find_publications
+        self._find_authors = find_authors
 
     # units and roles -----------------------------------------------------------------------
 
@@ -541,6 +543,15 @@ class ReportingService:
             )
             results.append((suggestion, existing.entry_id if existing else None))
         return results
+
+    def author_suggestions(self, principal: Principal, text: str) -> list[AuthorSuggestion]:
+        """Authors in the research data whose name contains ``text``, for staff who report.
+
+        Only names, ORCID iDs and whether an author is at UNZA: all public research metadata.
+        """
+        if not self._held(principal, UnitRole.CONTRIBUTOR, UnitRole.HEAD):
+            raise PermissionDeniedError("You can only report for a department you belong to.")
+        return self._find_authors(text[:100])
 
     # periods -------------------------------------------------------------------------------------
 
