@@ -269,6 +269,9 @@ class _Inbox:
     def send_sign_in_code(self, to: str, code: str, valid_minutes: int) -> None:
         self.code = code
 
+    def send_lockout_notice(self, to: str, locked_minutes: int) -> None:
+        """Demo accounts always enter the right code, so they are never locked."""
+
 
 class DemoAccounts:
     """Signs the demo accounts in, through the application's own sign-in service.

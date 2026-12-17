@@ -43,6 +43,11 @@ class AuthConfig:
     email_code_max_attempts: int = 5
     email_resend_interval: timedelta = timedelta(seconds=30)
     email_max_per_hour: int = 5
+    # Lockout (ADR-030): this many wrong codes for one address within the window lock it
+    # until this long after its last code expired.
+    email_lockout_failures: int = 10
+    email_lockout_window: timedelta = timedelta(hours=24)
+    email_lockout_duration: timedelta = timedelta(minutes=30)
 
     def __post_init__(self) -> None:
         if len(self.secret) < MIN_SECRET_BYTES:

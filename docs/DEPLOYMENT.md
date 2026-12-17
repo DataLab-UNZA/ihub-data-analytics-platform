@@ -154,6 +154,7 @@ The `GCP_*` and `IHUB_*` variables and secrets still in GitHub, and its `product
   The limits are set high because a whole campus can share one address.
 - **Containers:** each has a ceiling on memory, CPU and processes, and its temporary folders cannot run programs (`compose.yaml`).
 - **API:** two worker processes. Beyond 64 requests at once, each worker answers 503 at once instead of queuing.
+- **The app's own limits** ([ADR-030](decisions/ADR-030-rate-limits-and-lockout-in-the-app.md)): sign-in, token refresh, exports and Explore queries are also limited inside the API, per address or per signed-in session. The counters are in PostgreSQL (schema `security`). An address that enters 10 wrong codes in a day is locked for at least 30 minutes; it is told by email, and Administration → Audit shows a `sign_in_locked` event. Refused calls are logged by the API as `security event rate_limited` (`dc logs api | grep "security event"`).
 
 ## Everyday commands
 

@@ -1,7 +1,7 @@
 """Helpers for the authentication tests (ADR-010). Nothing here calls Google or sends mail.
 
 - ``FakeClock``: time the tests can move forward.
-- ``RecordingEmailSender``: keeps the codes it was asked to send.
+- ``RecordingEmailSender``: keeps the codes and lockout notices it was asked to send.
 - ``FakeGoogle``: plays Google's token endpoint. It checks the PKCE verifier against the
   challenge in the authorisation URL and returns ID tokens signed with a local RSA key.
 - ``make_harness``: an ``AuthService`` over a temporary SQLite store with all of the above.
@@ -28,6 +28,7 @@ from ihub.auth.google import GoogleOAuthClient
 from ihub.auth.service import AuthService, SignInResult
 from ihub.auth.store import AuthStore
 from ihub.auth.tokens import TokenService
+from ihub.security.factory import event_bus
 from tests import store_backends
 
 DOMAIN = "unza.ac.zm"
@@ -58,9 +59,13 @@ class RecordingEmailSender:
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, str]] = []
+        self.lockouts: list[tuple[str, int]] = []
 
     def send_sign_in_code(self, to: str, code: str, valid_minutes: int) -> None:
         self.sent.append((to, code))
+
+    def send_lockout_notice(self, to: str, locked_minutes: int) -> None:
+        self.lockouts.append((to, locked_minutes))
 
     @property
     def last_code(self) -> str:
@@ -181,7 +186,11 @@ def make_harness(
         store,
         tokens=TokenService(config, store.refresh_tokens, clock),
         email_codes=EmailCodeService(
-            config, store.email_challenges, email if with_email else None, clock
+            config,
+            store.email_challenges,
+            email if with_email else None,
+            clock,
+            events=event_bus(store.audit, clock),
         ),
         google=google.client(domain) if with_google else None,
         clock=clock,

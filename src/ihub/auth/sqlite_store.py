@@ -17,6 +17,7 @@ from ihub.auth.models import (
     AuthEvent,
     Avatar,
     EmailChallenge,
+    FailedCodes,
     RefreshTokenRecord,
     User,
     UserStatus,
@@ -300,6 +301,15 @@ class SqliteEmailChallengeRepository:
                 (email.lower(), _ts(since)),
             ).fetchall()
         return [_required_dt(row["created_at"]) for row in rows]
+
+    def failed_codes_since(self, email: str, since: datetime) -> FailedCodes:
+        with self._db.connect() as con:
+            row = con.execute(
+                "SELECT COALESCE(SUM(attempts), 0), MAX(expires_at) FROM email_challenges "
+                "WHERE email = ? AND created_at >= ? AND consumed_at IS NULL AND attempts > 0",
+                (email.lower(), _ts(since)),
+            ).fetchone()
+        return FailedCodes(int(row[0]), _dt(row[1]))
 
 
 class SqliteAuditLog:

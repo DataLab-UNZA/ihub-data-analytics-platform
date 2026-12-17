@@ -12,9 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from ihub.auth.email_codes import MailCodeSender
-from ihub.auth.errors import UpstreamError
+from ihub.auth.config import AuthConfig
+from ihub.auth.email_codes import CodeLockout, MailCodeSender
+from ihub.auth.errors import RateLimitedError, UpstreamError
 from ihub.auth.factory import build_auth_service
+from ihub.auth.models import EmailChallenge
+from ihub.auth.sqlite_store import SqliteAuthStore
 from ihub.mail import __main__ as mail_cli
 from ihub.mail.registry import (
     MailNotConfiguredError,
@@ -29,6 +32,7 @@ from ihub.mail.transport import (
     SmtpTransport,
 )
 from ihub.settings import Settings
+from tests.auth_helpers import SECRET, STAFF, FakeClock
 
 
 class FakeSmtp:
@@ -217,3 +221,39 @@ def test_the_check_command_sends_a_test_email(
     assert mail_cli.main(["--to", "me@example.org"]) == 0
     assert sent[0]["To"] == "me@example.org"
     assert "Sent a test email to me@example.org" in capsys.readouterr().out
+
+
+def test_the_lockout_notice_explains_and_never_carries_a_link() -> None:
+    sent: list[EmailMessage] = []
+
+    class Recorder:
+        def send(self, message: EmailMessage) -> None:
+            sent.append(message)
+
+    MailCodeSender(Recorder(), "ihub@unza.ac.zm").send_lockout_notice("a@unza.ac.zm", 40)
+    message = sent[0]
+    assert message["To"] == "a@unza.ac.zm"
+    assert message["Subject"] == "iHub sign-in paused after wrong codes"
+    body = message.get_content()
+    assert "about 40 minutes" in body and "never asks for your code" in body
+    assert "http" not in body  # nothing for a phisher to imitate
+
+
+def test_a_lockout_notice_that_cannot_be_sent_does_not_hide_the_lock(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+
+    class Broken:
+        def send(self, message: EmailMessage) -> None:
+            raise MailDeliveryError("server down")
+
+    clock = FakeClock()
+    store = SqliteAuthStore(tmp_path / "auth.sqlite")
+    config = AuthConfig(secret=SECRET, email_lockout_failures=1)
+    lockout = CodeLockout(config, store.email_challenges, clock, MailCodeSender(Broken(), "x"))
+    store.email_challenges.add(
+        EmailChallenge("c1", STAFF, "h", clock.now, clock.now + config.email_code_ttl, attempts=1)
+    )
+    with caplog.at_level("WARNING"), pytest.raises(RateLimitedError):
+        lockout.record_failure(STAFF)
+    assert "Lockout notice not sent" in caplog.text

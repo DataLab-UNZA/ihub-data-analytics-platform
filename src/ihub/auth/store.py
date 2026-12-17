@@ -9,7 +9,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol
 
-from ihub.auth.models import AuthEvent, Avatar, EmailChallenge, RefreshTokenRecord, User
+from ihub.auth.models import (
+    AuthEvent,
+    Avatar,
+    EmailChallenge,
+    FailedCodes,
+    RefreshTokenRecord,
+    User,
+)
 
 
 class UserRepository(Protocol):
@@ -50,6 +57,10 @@ class EmailChallengeRepository(Protocol):
     def latest(self, email: str) -> EmailChallenge | None: ...
 
     def created_since(self, email: str, since: datetime) -> list[datetime]: ...
+
+    def failed_codes_since(self, email: str, since: datetime) -> FailedCodes:
+        """Wrong codes entered for challenges created since ``since`` that were never used."""
+        ...
 
 
 class AvatarRepository(Protocol):

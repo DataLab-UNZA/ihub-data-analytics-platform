@@ -85,9 +85,15 @@ def build_explore_router(
     *,
     read: Sequence[Any] = (),
     export: Sequence[Any] = (),
+    query: Sequence[Any] = (),
     unit_tables: explore.TablesProvider | None = None,
 ) -> APIRouter:
-    """Create the router. ``unit_tables`` fills the school datasets (``explore.TEMP_TABLES``)."""
+    """Create the router.
+
+    ``read`` guards every route, ``export`` the CSV download and ``query`` the routes that
+    run a query (the app passes the rate limits there, ADR-030). ``unit_tables`` fills the
+    school datasets (``explore.TEMP_TABLES``).
+    """
     router = APIRouter(prefix="/api/explore", tags=["explore"], dependencies=list(read))
 
     @router.get("/guides")
@@ -125,12 +131,12 @@ def build_explore_router(
         """The most common values of a column, for filter pickers."""
         return explore.column_values(database_path(), name, column, q, unit_tables)
 
-    @router.post("/query")
-    def query(body: QueryIn) -> dict[str, Any]:
+    @router.post("/query", dependencies=list(query))
+    def run_query(body: QueryIn) -> dict[str, Any]:
         """Run a chart query: metrics by group-by columns under filters."""
         return _result(explore.run_query(database_path(), body.spec(), unit_tables))
 
-    @router.post("/samples")
+    @router.post("/samples", dependencies=list(query))
     def samples(body: QueryIn) -> dict[str, Any]:
         """Up to 100 raw rows of the dataset under the same filters."""
         return _result(explore.samples(database_path(), body.spec(), unit_tables))

@@ -3,10 +3,12 @@
  *
  * Call it from server components and route handlers only. The API URL comes from
  * IHUB_API_URL and is never sent to the browser. Requests carry the signed-in user's
- * access token from its httpOnly cookie (ADR-010); a 401 sends the user to sign in.
+ * access token from its httpOnly cookie (ADR-010); a 401 sends the user to sign in. They
+ * also carry the browser's X-Forwarded-For, so the API can rate-limit each client (ADR-030).
  */
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { forwardedFor } from '@/lib/forwarded';
 import { ACCESS_COOKIE } from '@/lib/session';
 
 const API_URL = (process.env.IHUB_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
@@ -32,13 +34,24 @@ function buildUrl(path, params = {}) {
   return url;
 }
 
-/** The Authorization header for the signed-in user, if there is one. */
-async function authHeaders() {
+/** The browser's address chain, passed on for the API's rate limits. */
+async function clientHeaders() {
   try {
-    const token = (await cookies()).get(ACCESS_COOKIE)?.value;
-    return token ? { Authorization: `Bearer ${token}` } : {};
+    const chain = forwardedFor((await headers()).get('x-forwarded-for'));
+    return chain ? { 'X-Forwarded-For': chain } : {};
   } catch {
     return {}; // outside a request (for example at build time)
+  }
+}
+
+/** The Authorization header for the signed-in user, if there is one, and the client chain. */
+async function authHeaders() {
+  const client = await clientHeaders();
+  try {
+    const token = (await cookies()).get(ACCESS_COOKIE)?.value;
+    return token ? { ...client, Authorization: `Bearer ${token}` } : client;
+  } catch {
+    return client; // outside a request (for example at build time)
   }
 }
 
@@ -110,7 +123,11 @@ export async function apiPost(path, body, { token } = {}) {
     const response = await fetch(buildUrl(path), {
       method: 'POST',
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(await clientHeaders()),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify(body ?? {}),
     });
     const data = response.status === 204 ? null : await response.json().catch(() => null);
@@ -152,7 +169,7 @@ export async function currentUser() {
 /** GETs a public API route (no user token, no redirect). Returns { ok, status, data }. */
 export async function apiPublicGet(path) {
   try {
-    const response = await fetch(buildUrl(path), { cache: 'no-store' });
+    const response = await fetch(buildUrl(path), { cache: 'no-store', headers: await clientHeaders() });
     return { ok: response.ok, status: response.status, data: await response.json().catch(() => null) };
   } catch {
     return { ok: false, status: 503, data: { detail: 'The sign-in service is not reachable. Try again shortly.' } };

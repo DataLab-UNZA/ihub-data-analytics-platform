@@ -27,6 +27,8 @@ from ihub.mart.research import MartUnavailableError
 from ihub.reporting.api import ReportingProvider, build_reporting_router
 from ihub.reporting.factory import build_reporting_service
 from ihub.reporting.service import DuplicateActivityError, ReportingService
+from ihub.security.factory import LazyRateGuard
+from ihub.security.policies import EXPORT, QUERY, RateGuardProvider, rate_limit
 from ihub.settings import get_settings
 from ihub.staff.sources import RosterProvider, choose_roster
 from ihub.storage import workspace_store
@@ -102,6 +104,7 @@ def create_app(
     staff_roster: RosterProvider | None = None,
     reporting_service: ReportingProvider | None = None,
     student_records: StudentRecordsProvider | None = None,
+    rate_guard: RateGuardProvider | None = None,
 ) -> FastAPI:
     """Build the app.
 
@@ -113,7 +116,9 @@ def create_app(
     the local CSV at ``IHUB_STAFF_ROSTER_PATH`` when it exists, else the public staff list in
     the database (``marts.dim_staff``, ADR-017), else None;
     ``student_records`` returns the student records source (the private extracts folder at
-    ``IHUB_STUDENT_RECORDS_DIR`` by default, ADR-022).
+    ``IHUB_STUDENT_RECORDS_DIR`` by default, ADR-022);
+    ``rate_guard`` returns the guard that applies the app's rate limits (built from settings
+    by default, ADR-030).
     """
     if require_sign_in is None:
         require_sign_in = get_settings().ihub_require_sign_in
@@ -128,6 +133,7 @@ def create_app(
         lambda: build_auth_service(get_settings())
     )
     app.state.workspace_service = workspace_service or LazyWorkspaceService()
+    app.state.rate_guard = rate_guard or LazyRateGuard()
     app.state.reporting_service = reporting_service or LazyReportingService(
         database_path or (lambda: get_settings().ihub_duckdb_path),
         lambda: app.state.auth_service(),
@@ -165,6 +171,10 @@ def create_app(
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
     guarded = require_sign_in
+    # Exports and queries are limited after the permission check, so a caller without
+    # permission gets 401 or 403 rather than using up the session's allowance.
+    export_limit = Depends(rate_limit(*EXPORT))
+    query_limit = Depends(rate_limit(*QUERY))
     database = database_path or (lambda: get_settings().ihub_duckdb_path)
     roster_path = staff_roster or (
         lambda: choose_roster(get_settings().ihub_staff_roster_path, database())
@@ -173,7 +183,10 @@ def create_app(
         build_router(
             database_path or (lambda: get_settings().ihub_duckdb_path),
             read=[Depends(require(Permission.RESEARCH_READ))] if guarded else [],
-            export=[Depends(require(Permission.RESEARCH_EXPORT))] if guarded else [],
+            export=[
+                *([Depends(require(Permission.RESEARCH_EXPORT))] if guarded else []),
+                export_limit,
+            ],
             staff_roster=roster_path,
         )
     )
@@ -188,7 +201,11 @@ def create_app(
         build_explore_router(
             database,
             read=[Depends(require(Permission.RESEARCH_READ))] if guarded else [],
-            export=[Depends(require(Permission.RESEARCH_EXPORT))] if guarded else [],
+            export=[
+                *([Depends(require(Permission.RESEARCH_EXPORT))] if guarded else []),
+                export_limit,
+            ],
+            query=[query_limit],
             unit_tables=UnitScope(database, roster_path).chart_tables,
         )
     )

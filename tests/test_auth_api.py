@@ -234,3 +234,38 @@ def test_a_failed_code_email_says_why(
     response = client.post("/api/auth/email/request", json={"email": STAFF})
     assert response.status_code == 502
     assert "code 535" in response.json()["detail"]
+
+
+# The app's own rate limits (ADR-030) ---------------------------------------------------
+
+
+def test_sign_in_requests_are_limited_per_client(h: Harness, insights_db: Path) -> None:
+    app = create_app(lambda: insights_db, auth_service=lambda: h.service)
+    client = TestClient(app, client=("172.18.0.4", 50000))  # the web server's address
+    browser = {"x-forwarded-for": "198.51.100.1"}
+    for n in range(30):  # every request for a different address, so none hits that limit
+        response = client.post(
+            "/api/auth/email/request", json={"email": f"s{n}@unza.ac.zm"}, headers=browser
+        )
+        assert response.status_code == 202, response.text
+    refused = client.post(
+        "/api/auth/email/request", json={"email": "s99@unza.ac.zm"}, headers=browser
+    )
+    assert refused.status_code == 429
+    assert int(refused.headers["retry-after"]) > 0
+    assert len(h.email.sent) == 30  # the refused request sent nothing
+    other = client.post(
+        "/api/auth/email/request",
+        json={"email": "s99@unza.ac.zm"},
+        headers={"x-forwarded-for": "198.51.100.2"},
+    )
+    assert other.status_code == 202
+
+
+def test_exports_are_limited_per_session(client: TestClient, h: Harness) -> None:
+    session = bearer(sign_in(client, h, ADMIN))
+    for _ in range(30):
+        assert client.get("/api/publications/export", headers=session).status_code == 200
+    assert client.get("/api/publications/export", headers=session).status_code == 429
+    signed_out = client.get("/api/publications/export")
+    assert signed_out.status_code == 401  # the permission check comes before the limit
