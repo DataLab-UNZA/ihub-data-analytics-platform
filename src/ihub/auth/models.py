@@ -94,6 +94,15 @@ class EmailChallenge:
 
 
 @dataclass(frozen=True)
+class FailedCodes:
+    """Wrong codes entered for one address's unused challenges (ADR-030)."""
+
+    count: int = 0
+    last_expiry: datetime | None = None
+    """When the newest challenge with a wrong code expired (or expires)."""
+
+
+@dataclass(frozen=True)
 class Avatar:
     """A profile photo: checked image bytes and their media type."""
 

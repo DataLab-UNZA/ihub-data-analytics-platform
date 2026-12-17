@@ -3,7 +3,8 @@
 The single place that knows the concrete stores. With ``IHUB_DATABASE_URL`` set (the VM),
 accounts, saved charts and reporting live in PostgreSQL, one schema each. Without it (local
 development and tests), each lives in its own SQLite file. Everything else depends only on
-the store protocols (``AuthStore``, ``WorkspaceStore``, ``ReportingStore``).
+the store protocols (``AuthStore``, ``WorkspaceStore``, ``ReportingStore``,
+``CounterStore``).
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ from ihub.db.postgres import pool_for
 from ihub.reporting.postgres_store import PostgresReportingStore
 from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.reporting.store import ReportingStore
+from ihub.security.postgres_store import PostgresCounterStore
+from ihub.security.ratelimit import CounterStore
+from ihub.security.sqlite_store import SqliteCounterStore
 from ihub.settings import Settings
 from ihub.workspace.postgres_store import PostgresWorkspaceStore
 from ihub.workspace.sqlite_store import SqliteWorkspaceStore
@@ -55,3 +59,11 @@ def reporting_store(settings: Settings) -> ReportingStore:
     if url is not None:
         return PostgresReportingStore(pool_for(url))
     return SqliteReportingStore(settings.ihub_reporting_db_path)
+
+
+def rate_counter_store(settings: Settings) -> CounterStore:
+    """Rate-limit counters, shared by every API worker (ADR-030)."""
+    url = database_url(settings)
+    if url is not None:
+        return PostgresCounterStore(pool_for(url))
+    return SqliteCounterStore(settings.ihub_security_db_path)

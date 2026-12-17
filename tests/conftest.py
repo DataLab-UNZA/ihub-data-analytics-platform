@@ -29,13 +29,15 @@ _ISOLATED_NAMES = (
 
 
 @pytest.fixture(autouse=True)
-def _isolate_auth_and_mail_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+def _isolate_auth_and_mail_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Every test starts without auth or mail settings from the environment."""
     import os
 
     for name in list(os.environ):
         if name.startswith(_ISOLATED_PREFIXES) or name in _ISOLATED_NAMES:
             monkeypatch.delenv(name)
+    # Rate-limit counters go to a file of the test's own, so tests never share counts.
+    monkeypatch.setenv("IHUB_SECURITY_DB_PATH", str(tmp_path / "security.sqlite"))
 
 
 def build_mart_db(db: Path) -> Path:

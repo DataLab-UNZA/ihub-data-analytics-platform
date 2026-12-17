@@ -29,6 +29,7 @@ from ihub.auth.google import GoogleOAuthClient
 from ihub.auth.service import AuthService
 from ihub.auth.tokens import TokenService
 from ihub.mail.registry import MailNotConfiguredError, transport_from_settings
+from ihub.security.factory import event_bus
 from ihub.settings import Settings
 from ihub.storage import auth_store, is_durable
 
@@ -104,7 +105,11 @@ def build_auth_service(settings: Settings, *, clock: Clock = utc_now) -> AuthSer
         store,
         tokens=TokenService(config, store.refresh_tokens, clock),
         email_codes=EmailCodeService(
-            config, store.email_challenges, _email_sender(settings), clock
+            config,
+            store.email_challenges,
+            _email_sender(settings),
+            clock,
+            events=event_bus(store.audit, clock),
         ),
         google=_google(settings, config),
         clock=clock,

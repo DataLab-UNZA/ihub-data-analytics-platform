@@ -15,6 +15,7 @@ from ihub.auth.models import (
     AuthEvent,
     Avatar,
     EmailChallenge,
+    FailedCodes,
     RefreshTokenRecord,
     User,
     UserStatus,
@@ -260,6 +261,15 @@ class PostgresEmailChallengeRepository(_Repository):
             (email.lower(), since),
         )
         return [row["created_at"] for row in rows]
+
+    def failed_codes_since(self, email: str, since: datetime) -> FailedCodes:
+        [row] = self._all(  # an aggregate always returns exactly one row
+            "SELECT COALESCE(SUM(attempts), 0) AS failures, MAX(expires_at) AS last_expiry "
+            "FROM email_challenges WHERE email = %s AND created_at >= %s "
+            "AND consumed_at IS NULL AND attempts > 0",
+            (email.lower(), since),
+        )
+        return FailedCodes(int(row["failures"]), row["last_expiry"])
 
 
 class PostgresAuditLog(_Repository):

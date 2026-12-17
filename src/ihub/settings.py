@@ -8,6 +8,8 @@ from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ihub.security.client_ip import DEFAULT_TRUSTED
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="", extra="ignore")
@@ -61,6 +63,12 @@ class Settings(BaseSettings):
     ihub_reporting_enabled: bool = False
     ihub_reporting_db_path: Path = Path("data/reporting.sqlite")
     ihub_reporting_school: str = "School of Natural and Applied Sciences"
+    # Rate limits inside the app (ihub.security, ADR-030). Counters are kept in PostgreSQL
+    # when IHUB_DATABASE_URL is set, else in this SQLite file.
+    ihub_rate_limits_enabled: bool = True
+    ihub_security_db_path: Path = Path("data/security.sqlite")
+    # Networks whose X-Forwarded-For header is believed: where Nginx and the web server run.
+    ihub_trusted_proxies: str = DEFAULT_TRUSTED
     ihub_google_client_id: str | None = None
     ihub_google_client_secret: SecretStr | None = None
     # Outgoing mail (ihub.mail): smtp, console, or a registered transport

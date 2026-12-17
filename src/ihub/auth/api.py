@@ -3,6 +3,7 @@
 - ``current_principal`` reads ``Authorization: Bearer <access token>`` (401 without one).
 - ``require(permission)`` adds the RBAC check (403 when the role lacks the permission).
 - ``/api/auth/*``: sign in with Google or an email code, refresh, sign out, who am I.
+  Sign-in and refresh routes carry the app's rate limits (:mod:`ihub.security.policies`).
 - ``/api/admin/*``: users, roles and audit events, for holders of ``users:manage``.
 
 Token responses are marked ``Cache-Control: no-store``. The routes are only reachable
@@ -24,6 +25,7 @@ from ihub.auth.models import AuthEvent, Principal, User, UserStatus
 from ihub.auth.profile import MAX_AVATAR_BYTES
 from ihub.auth.rbac import ROLE_PERMISSIONS, Permission, Role
 from ihub.auth.service import AuthService, SignInResult
+from ihub.security.policies import SIGN_IN_FINISH, SIGN_IN_START, TOKEN_REFRESH, rate_limit
 
 AuthServiceProvider = Callable[[], AuthService]
 
@@ -233,7 +235,7 @@ def build_auth_router() -> APIRouter:
         """Which sign-in methods are available, for the sign-in screen."""
         return MethodsOut(**service.methods, allowed_domain=service.allowed_domain)
 
-    @router.post("/google/start")
+    @router.post("/google/start", dependencies=[Depends(rate_limit(*SIGN_IN_START))])
     def google_start(
         body: GoogleStartIn, service: AuthServiceDep, response: Response
     ) -> GoogleStartOut:
@@ -246,7 +248,7 @@ def build_auth_router() -> APIRouter:
             flow_expires_in=start.flow_expires_in,
         )
 
-    @router.post("/google/callback")
+    @router.post("/google/callback", dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))])
     def google_callback(
         body: GoogleCallbackIn, service: AuthServiceDep, response: Response
     ) -> TokenOut:
@@ -254,13 +256,17 @@ def build_auth_router() -> APIRouter:
         _no_store(response)
         return TokenOut.of(service.finish_google(code=body.code, state=body.state, flow=body.flow))
 
-    @router.post("/email/request", status_code=status.HTTP_202_ACCEPTED)
+    @router.post(
+        "/email/request",
+        status_code=status.HTTP_202_ACCEPTED,
+        dependencies=[Depends(rate_limit(*SIGN_IN_START))],
+    )
     def email_request(body: EmailCodeRequestIn, service: AuthServiceDep) -> EmailCodeSentOut:
         """Send a one-time sign-in code to a UNZA email address."""
         sent = service.request_email_code(body.email)
         return EmailCodeSentOut(expires_in=sent.expires_in, resend_after=sent.resend_after)
 
-    @router.post("/email/verify")
+    @router.post("/email/verify", dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))])
     def email_verify(
         body: EmailCodeVerifyIn, service: AuthServiceDep, response: Response
     ) -> TokenOut:
@@ -268,7 +274,7 @@ def build_auth_router() -> APIRouter:
         _no_store(response)
         return TokenOut.of(service.finish_email_code(email=body.email, code=body.code))
 
-    @router.post("/refresh")
+    @router.post("/refresh", dependencies=[Depends(rate_limit(*TOKEN_REFRESH))])
     def refresh(body: RefreshIn, service: AuthServiceDep, response: Response) -> TokenOut:
         """Swap a refresh token for a new token pair (the old refresh token is rotated)."""
         _no_store(response)
@@ -319,7 +325,11 @@ def build_auth_router() -> APIRouter:
     def delete_avatar(principal: PrincipalDep, service: AuthServiceDep) -> UserOut:
         return UserOut.of(service.remove_avatar(principal))
 
-    @router.post("/me/email/request", status_code=status.HTTP_202_ACCEPTED)
+    @router.post(
+        "/me/email/request",
+        status_code=status.HTTP_202_ACCEPTED,
+        dependencies=[Depends(rate_limit(*SIGN_IN_START))],
+    )
     def email_change_request(
         body: EmailChangeIn, principal: PrincipalDep, service: AuthServiceDep
     ) -> EmailCodeSentOut:
@@ -327,7 +337,7 @@ def build_auth_router() -> APIRouter:
         sent = service.request_email_change(principal, body.email)
         return EmailCodeSentOut(expires_in=sent.expires_in, resend_after=sent.resend_after)
 
-    @router.post("/me/email/verify")
+    @router.post("/me/email/verify", dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))])
     def email_change_verify(
         body: EmailChangeVerifyIn, principal: PrincipalDep, service: AuthServiceDep
     ) -> UserOut:

@@ -4,12 +4,22 @@ A six-digit code from :mod:`secrets` is sent to the address and stored only as a
 under a server-side key, bound to its challenge. A code is valid for 10 minutes, used once,
 and allows 5 wrong attempts; asking again replaces it. Requests are limited per address:
 one every 30 seconds and five an hour.
+
+Ten wrong codes for one address within 24 hours lock it (ADR-030): no code can be asked
+for or used until 30 minutes after the last code with a wrong attempt expired, the
+address is told by email, and the lockout is written to the audit log. Each further wrong
+code locks it again. Codes that were later used correctly do not count.
+
+Design: :class:`CodeLockout` holds the lockout rule on its own (Single Responsibility);
+it reads the counts from the challenge repository (Information Expert) and announces a
+lockout on the security event bus (Observer).
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import math
 import secrets
 import uuid
@@ -28,15 +38,22 @@ from ihub.auth.errors import (
 from ihub.auth.models import EmailChallenge
 from ihub.auth.store import EmailChallengeRepository
 from ihub.mail.transport import MailDeliveryError, MailTransport
+from ihub.security.events import SecurityEventBus
+
+logger = logging.getLogger(__name__)
 
 CODE_DIGITS = 6
 _HOUR = timedelta(hours=1)
 
 
 class EmailSender(Protocol):
-    """Delivers a sign-in code. Implementations must never log the code in production."""
+    """Delivers sign-in emails. Implementations must never log the code in production."""
 
     def send_sign_in_code(self, to: str, code: str, valid_minutes: int) -> None: ...
+
+    def send_lockout_notice(self, to: str, locked_minutes: int) -> None:
+        """Tell the address that sign-in by code is paused after too many wrong codes."""
+        ...
 
 
 def sign_in_message(to: str, sender: str, code: str, valid_minutes: int) -> EmailMessage:
@@ -50,6 +67,23 @@ def sign_in_message(to: str, sender: str, code: str, valid_minutes: int) -> Emai
         f"    {code}\n\n"
         f"It expires in {valid_minutes} minutes and can be used once.\n"
         "If you did not try to sign in, you can ignore this email.\n\n"
+        "iHub Analytics, University of Zambia\n"
+    )
+    return message
+
+
+def lockout_message(to: str, sender: str, locked_minutes: int) -> EmailMessage:
+    """The plain-text email that tells an address its sign-in codes are paused."""
+    message = EmailMessage()
+    message["Subject"] = "iHub sign-in paused after wrong codes"
+    message["From"] = sender
+    message["To"] = to
+    message.set_content(
+        "Too many wrong sign-in codes were entered for this address, so signing in with\n"
+        f"a code is paused for about {locked_minutes} minutes.\n\n"
+        "If this was you, wait and ask for a new code. If it was not, someone may be\n"
+        "trying to sign in as you: no action is needed, but you may tell the iHub team.\n"
+        "iHub never asks for your code by phone, email or message.\n\n"
         "iHub Analytics, University of Zambia\n"
     )
     return message
@@ -74,6 +108,69 @@ class MailCodeSender:
                 "We could not send the email. Try again shortly.", reason="mail_failed"
             ) from exc
 
+    def send_lockout_notice(self, to: str, locked_minutes: int) -> None:
+        """Send the lockout notice; a delivery failure is the caller's to handle."""
+        self._transport.send(lockout_message(to, self._sender, locked_minutes))
+
+
+class CodeLockout:
+    """Locks an address after too many wrong codes, and announces each lockout."""
+
+    def __init__(
+        self,
+        config: AuthConfig,
+        challenges: EmailChallengeRepository,
+        clock: Clock,
+        sender: EmailSender | None = None,
+        events: SecurityEventBus | None = None,
+    ) -> None:
+        """Read counts from ``challenges``; tell the address through ``sender``."""
+        self._config = config
+        self._challenges = challenges
+        self._clock = clock
+        self._sender = sender
+        self._events = events
+
+    def check(self, email: str) -> None:
+        """Raise RateLimitedError while ``email`` is locked."""
+        wait = self._seconds_locked(email)
+        if wait > 0:
+            minutes = math.ceil(wait / 60)
+            raise RateLimitedError(
+                "Too many wrong codes were entered for this address. "
+                f"Try again in about {minutes} minutes.",
+                wait,
+            )
+
+    def record_failure(self, email: str) -> None:
+        """After a wrong code: if the address has now had too many, announce the lockout.
+
+        Raises:
+            RateLimitedError: the address is now locked (instead of "wrong code").
+        """
+        wait = self._seconds_locked(email)
+        if wait <= 0:
+            return
+        minutes = math.ceil(wait / 60)
+        if self._events is not None:
+            self._events.publish(
+                "sign_in_locked", subject=email, detail=f"{minutes} minutes", audit=True
+            )
+        if self._sender is not None:
+            try:
+                self._sender.send_lockout_notice(email, minutes)
+            except MailDeliveryError:
+                logger.warning("Lockout notice not sent to an address (mail failed)")
+        self.check(email)
+
+    def _seconds_locked(self, email: str) -> int:
+        now = self._clock()
+        failed = self._challenges.failed_codes_since(email, now - self._config.email_lockout_window)
+        if failed.count < self._config.email_lockout_failures or failed.last_expiry is None:
+            return 0
+        until = failed.last_expiry + self._config.email_lockout_duration
+        return max(0, math.ceil((until - now).total_seconds()))
+
 
 class EmailCodeService:
     """Creates, sends and checks one-time codes for addresses already known to be allowed."""
@@ -84,12 +181,14 @@ class EmailCodeService:
         challenges: EmailChallengeRepository,
         sender: EmailSender | None,
         clock: Clock,
+        events: SecurityEventBus | None = None,
     ) -> None:
         self._config = config
         self._challenges = challenges
         self._sender = sender
         self._clock = clock
         self._key = config.key("email-code")
+        self._lockout = CodeLockout(config, challenges, clock, sender, events)
 
     @property
     def available(self) -> bool:
@@ -124,6 +223,7 @@ class EmailCodeService:
 
     def check_code(self, email: str, code: str) -> None:
         """Accept the live code for ``email`` once; InvalidCodeError otherwise."""
+        self._lockout.check(email)
         now = self._clock()
         challenge = self._challenges.latest(email)
         if challenge is None or challenge.consumed_at is not None or now >= challenge.expires_at:
@@ -147,6 +247,7 @@ class EmailCodeService:
         if not matches:
             attempts = challenge.attempts + 1
             self._challenges.update(replace(challenge, attempts=attempts))
+            self._lockout.record_failure(email)
             left = limit - attempts
             plural = "s" if left != 1 else ""
             hint = f"{left} attempt{plural} left." if left else "Ask for a new code."
@@ -154,6 +255,7 @@ class EmailCodeService:
         self._challenges.update(replace(challenge, consumed_at=now))
 
     def _check_rate(self, email: str) -> None:
+        self._lockout.check(email)
         now = self._clock()
         latest = self._challenges.latest(email)
         interval = self._config.email_resend_interval
