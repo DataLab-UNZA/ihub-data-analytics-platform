@@ -35,15 +35,16 @@ def test_a_returning_user_keeps_their_account(h: Harness) -> None:
     assert len(h.store.users.list_all()) == 1
 
 
-def test_role_changes_apply_at_the_next_refresh(h: Harness) -> None:
+def test_role_changes_sign_the_user_out_and_apply_at_the_next_sign_in(h: Harness) -> None:
     admin = h.service.principal(h.sign_in_by_email(ADMIN).access_token)
     staff = h.sign_in_by_email(STAFF)
     h.service.update_user(admin, staff.user.user_id, role=Role.LIBRARIAN)
-    refreshed = h.service.refresh(staff.refresh_token)
-    principal = h.service.principal(refreshed.access_token)
+    with pytest.raises(InvalidTokenError):
+        h.service.refresh(staff.refresh_token)
+    event = h.store.audit.recent(1)[0]
+    principal = h.service.principal(h.sign_in_by_email(STAFF).access_token)
     assert principal.role is Role.LIBRARIAN
     assert principal.has(Permission.QUALITY_REVIEW)
-    event = h.store.audit.recent(1)[0]
     assert (event.kind, event.detail, event.actor_id) == (
         "role_changed",
         "member->librarian",

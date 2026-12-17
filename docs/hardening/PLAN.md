@@ -18,9 +18,9 @@ The work that takes iHub from a working prototype to a production service: the g
 | M1 | Edge and host hardening on the server: nginx limits and timeouts, container limits, firewall, fail2ban, security updates, SSH | 1, 6, 7, 12 | Done | [DataLab-UNZA/ihub-data-analytics-platform#95](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/95), self-rated 10/10 |
 | M2 | HTTPS on the server (Let's Encrypt for `102-210-96-160.sslip.io`, or restricted access if that cannot work) | 2, 10, 11, 18 | Done | [DataLab-UNZA/ihub-data-analytics-platform#96](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/96), self-rated 10/10 |
 | M3 | Rate limits, lockout and security events in the app | 1, 7, 12 | Done | [DataLab-UNZA/ihub-data-analytics-platform#100](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/100), self-rated 10/10 |
-| M4 | Web: Content-Security-Policy, stricter CSRF checks, preview pages hidden | 9, 13, 16, 17 | In review | [DataLab-UNZA/ihub-data-analytics-platform#101](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/101), self-rated 10/10 |
-| M5 | Second factor (TOTP) for sensitive roles, session list and revocation, safer emails | 3, 4, 5, 11, 14 | Next | |
-| M6 | Least privilege for data: app database login, route and object authorisation tests, query fuzzing | 8, 9, 13, 14 | | |
+| M4 | Web: Content-Security-Policy, stricter CSRF checks, preview pages hidden | 9, 13, 16, 17 | Done | [DataLab-UNZA/ihub-data-analytics-platform#101](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/101), self-rated 10/10 |
+| M5 | Second factor (TOTP) for sensitive roles, session list and revocation, safer emails | 3, 4, 5, 9, 11, 14 | In review | [DataLab-UNZA/ihub-data-analytics-platform#102](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/102), self-rated 10/10; [ADR-031](../decisions/ADR-031-two-step-sign-in.md) |
+| M6 | Least privilege for data: app database login, route and object authorisation tests, query fuzzing | 8, 9, 13, 14 | Next | |
 | M7 | Upload safety: photos re-encoded, PDFs read in a sandbox | 20 | | |
 | M8 | Images built once in CI, scanned, signed and pulled by the server; `ihub-ship` in the repository | 6, 15, 20 | | |
 | M9 | Cloud Run back as an HTTPS standby, redeployed with every release | 1, 2, 14, 18 | | |

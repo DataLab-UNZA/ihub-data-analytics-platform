@@ -8,6 +8,8 @@
   production then needs ``IHUB_ALLOW_EPHEMERAL_AUTH=true`` to accept that.
 - A sign-in method is offered only when it is configured: Google needs the client ID,
   client secret and public URL; email codes need a mail transport (ihub.mail).
+- ``IHUB_REQUIRE_SECOND_FACTOR`` (default true) makes sensitive permissions need two-step
+  sign-in (ADR-031). Account notices use the same mail transport as the codes.
 """
 
 from __future__ import annotations
@@ -26,6 +28,8 @@ from ihub.auth.config import (
 from ihub.auth.email_codes import EmailCodeService, EmailSender, MailCodeSender
 from ihub.auth.errors import AuthNotConfiguredError
 from ihub.auth.google import GoogleOAuthClient
+from ihub.auth.notices import AccountNotices
+from ihub.auth.second_factor import SecondFactorService
 from ihub.auth.service import AuthService
 from ihub.auth.tokens import TokenService
 from ihub.mail.registry import MailNotConfiguredError, transport_from_settings
@@ -98,8 +102,11 @@ def build_auth_service(settings: Settings, *, clock: Clock = utc_now) -> AuthSer
         environment=environment,
         public_url=settings.ihub_public_url,
         bootstrap_admins=parse_email_list(settings.ihub_bootstrap_admins),
+        require_second_factor=settings.ihub_require_second_factor,
     )
     store = auth_store(settings)
+    sender = _email_sender(settings)
+    mail = sender if isinstance(sender, MailCodeSender) else None
     return AuthService(
         config,
         store,
@@ -107,10 +114,12 @@ def build_auth_service(settings: Settings, *, clock: Clock = utc_now) -> AuthSer
         email_codes=EmailCodeService(
             config,
             store.email_challenges,
-            _email_sender(settings),
+            sender,
             clock,
             events=event_bus(store.audit, clock),
         ),
         google=_google(settings, config),
         clock=clock,
+        second_factors=SecondFactorService(config, store.second_factors, clock),
+        notices=AccountNotices(mail, mail.sender_address if mail else "", config.public_url),
     )

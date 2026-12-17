@@ -48,6 +48,14 @@ class AuthConfig:
     email_lockout_failures: int = 10
     email_lockout_window: timedelta = timedelta(hours=24)
     email_lockout_duration: timedelta = timedelta(minutes=30)
+    # Second sign-in step (ADR-031). When required, the permissions in
+    # rbac.SECOND_FACTOR_PERMISSIONS need a sign-in that passed it.
+    require_second_factor: bool = True
+    second_factor_step_ttl: timedelta = timedelta(minutes=5)
+    """How long the first step stays valid while the app code is typed."""
+    second_factor_max_failures: int = 5
+    second_factor_lockout: timedelta = timedelta(minutes=15)
+    recovery_code_count: int = 10
 
     def __post_init__(self) -> None:
         if len(self.secret) < MIN_SECRET_BYTES:

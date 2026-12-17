@@ -66,7 +66,8 @@ def sign_in_message(to: str, sender: str, code: str, valid_minutes: int) -> Emai
         "Your iHub Analytics sign-in code is:\n\n"
         f"    {code}\n\n"
         f"It expires in {valid_minutes} minutes and can be used once.\n"
-        "If you did not try to sign in, you can ignore this email.\n\n"
+        "If you did not try to sign in, you can ignore this email.\n"
+        "iHub never asks for your code by phone, email or message.\n\n"
         "iHub Analytics, University of Zambia\n"
     )
     return message
@@ -111,6 +112,14 @@ class MailCodeSender:
     def send_lockout_notice(self, to: str, locked_minutes: int) -> None:
         """Send the lockout notice; a delivery failure is the caller's to handle."""
         self._transport.send(lockout_message(to, self._sender, locked_minutes))
+
+    @property
+    def sender_address(self) -> str:
+        return self._sender
+
+    def send_message(self, message: EmailMessage) -> None:
+        """Send any finished message (account notices, ADR-031)."""
+        self._transport.send(message)
 
 
 class CodeLockout:

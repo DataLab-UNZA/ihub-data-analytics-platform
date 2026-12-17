@@ -1,6 +1,6 @@
 import { localRedirect } from '@/lib/redirect';
 import { apiPost } from '@/lib/api';
-import { FLOW_COOKIE, safeNext, setFlash, setTokens } from '@/lib/session';
+import { FLOW_COOKIE, setFlash, signInResponse } from '@/lib/session';
 
 /**
  * Step 2 of Google sign-in: Google sends the browser back here with a code and the state.
@@ -30,8 +30,7 @@ export async function GET(request) {
   if (!result.ok) {
     return fail(result.data?.detail ?? 'Google sign-in failed. Start again.');
   }
-  const response = localRedirect(safeNext(result.data.next));
+  const response = signInResponse(request, result.data, localRedirect);
   response.cookies.delete({ name: FLOW_COOKIE, path: '/auth/google' });
-  setTokens(response, request, result.data);
   return response;
 }

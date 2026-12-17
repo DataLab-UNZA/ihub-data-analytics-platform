@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     ihub_public_url: str | None = None
     ihub_allowed_email_domain: str = "unza.ac.zm"
     ihub_bootstrap_admins: str = ""
+    # Two-step sign-in (ADR-031): holders of sensitive permissions (users, students, named
+    # staff, quarterly reporting oversight) need an authenticator app code to use them.
+    ihub_require_second_factor: bool = True
     # PostgreSQL for the app's own data (accounts, saved charts, reporting) and the loaded
     # research mart (ADR-024), e.g. postgresql://ihub:<password>@postgres:5432/ihub.
     # Empty: each store is a local SQLite file below (development and tests).

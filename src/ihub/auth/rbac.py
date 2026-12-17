@@ -37,6 +37,18 @@ class Role(StrEnum):
     ADMIN = "admin"
 
 
+SECOND_FACTOR_PERMISSIONS: frozenset[Permission] = frozenset(
+    {
+        Permission.USERS_MANAGE,
+        Permission.STUDENTS_READ,
+        Permission.MEMBERS_READ,
+        Permission.REPORTING_MANAGE,
+        Permission.REPORTING_OVERVIEW,
+    }
+)
+"""Permissions that need a sign-in with the second step (ADR-031): personal data and
+control over other people's access."""
+
 DEFAULT_ROLE = Role.MEMBER
 """The role a user gets at registration (their first sign-in)."""
 
@@ -54,6 +66,11 @@ ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = MappingProxyType(
         Role.ADMIN: frozenset(Permission),
     }
 )
+
+
+def needs_second_factor(role: Role) -> bool:
+    """True when the role holds a permission that needs the second sign-in step."""
+    return bool(ROLE_PERMISSIONS[role] & SECOND_FACTOR_PERMISSIONS)
 
 
 def permissions_for(role: Role) -> frozenset[Permission]:

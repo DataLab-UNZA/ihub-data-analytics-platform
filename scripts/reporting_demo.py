@@ -290,6 +290,8 @@ class DemoAccounts:
             bootstrap_admins=parse_email_list(settings.ihub_bootstrap_admins),
             email_resend_interval=timedelta(0),
             email_max_per_hour=1_000_000,
+            # Demo accounts sign in with one click and never set up an app (ADR-031).
+            require_second_factor=False,
         )
         store = SqliteAuthStore(settings.ihub_auth_db_path)
         self._inbox = _Inbox()
@@ -309,7 +311,10 @@ class DemoAccounts:
             raise DemoError("There is no such demo account.")
         with self._lock:  # one code in the inbox at a time
             self.service.request_email_code(account.email)
-            return self.service.finish_email_code(email=account.email, code=self._inbox.code)
+            result = self.service.finish_email_code(email=account.email, code=self._inbox.code)
+        if not isinstance(result, SignInResult):
+            raise DemoError("This demo account has two-step sign-in set up.")
+        return result
 
 
 def seed(accounts: DemoAccounts, settings: Settings) -> None:

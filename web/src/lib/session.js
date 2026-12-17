@@ -10,6 +10,9 @@ export const REFRESH_COOKIE = 'ihub_rt';
 export const FLOW_COOKIE = 'ihub_oauth';
 export const PENDING_COOKIE = 'ihub_pending';
 export const FLASH_COOKIE = 'ihub_flash';
+export const STEP_COOKIE = 'ihub_step';
+export const RECOVERY_COOKIE = 'ihub_recovery';
+export const RECOVERY_PATH = '/account/two-step/recovery-codes';
 export const DEFAULT_NEXT = '/overview';
 
 /** True unless IHUB_REQUIRE_SIGN_IN is "false" (production sets false until ADR-009 lands). */
@@ -52,7 +55,7 @@ export function setTokens(response, request, tokens) {
 
 /** Remove every sign-in cookie. */
 export function clearSession(response) {
-  for (const name of [ACCESS_COOKIE, REFRESH_COOKIE, FLOW_COOKIE, PENDING_COOKIE]) {
+  for (const name of [ACCESS_COOKIE, REFRESH_COOKIE, FLOW_COOKIE, PENDING_COOKIE, STEP_COOKIE]) {
     response.cookies.delete(name);
   }
 }
@@ -63,6 +66,59 @@ export function setFlow(response, request, flow, maxAge) {
 
 export function setPending(response, request, pending) {
   response.cookies.set(PENDING_COOKIE, JSON.stringify(pending), baseCookie(request, 600));
+}
+
+/**
+ * The second sign-in step (ADR-031): the API's signed ticket and where to go afterwards,
+ * kept until the app code is typed (5 minutes).
+ */
+export function setStep(response, request, step) {
+  const value = JSON.stringify({ ticket: step.ticket, next: safeNext(step.next) });
+  response.cookies.set(STEP_COOKIE, value, baseCookie(request, step.expires_in ?? 300));
+}
+
+export function readStep(value) {
+  try {
+    const step = JSON.parse(value ?? '');
+    return typeof step?.ticket === 'string' ? { ticket: step.ticket, next: safeNext(step.next) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The code typed into a form: one `code` field, or the six boxes of OtpInput (`code-1`…`code-6`). */
+export function formCode(form) {
+  const single = String(form.get('code') ?? '').trim();
+  return single || Array.from({ length: 6 }, (_, i) => String(form.get(`code-${i + 1}`) ?? '')).join('');
+}
+
+/** Recovery codes, shown once on one page for two minutes after two-step is set up. */
+export function setRecoveryCodes(response, request, codes) {
+  response.cookies.set(RECOVERY_COOKIE, JSON.stringify(codes), baseCookie(request, 120, RECOVERY_PATH));
+}
+
+export function readRecoveryCodes(value) {
+  try {
+    const codes = JSON.parse(value ?? '');
+    return Array.isArray(codes) && codes.every((code) => typeof code === 'string') ? codes : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Where a sign-in response goes: the page asked for with tokens set, or the app-code page
+ * when the account has two-step sign-in (the API then sends a ticket, not tokens).
+ */
+export function signInResponse(request, data, redirectTo) {
+  if (data?.second_step_required) {
+    const response = redirectTo('/verify-app-code');
+    setStep(response, request, data);
+    return response;
+  }
+  const response = redirectTo(safeNext(data.next));
+  setTokens(response, request, data);
+  return response;
 }
 
 export function readPending(value) {

@@ -3,6 +3,10 @@
 Both sign-in methods prove that the caller owns an address at the allowed domain and then
 share one path, :meth:`AuthService._sign_in`: register on first sign-in, refuse deactivated
 accounts, apply bootstrap administrators, record an audit event and issue tokens.
+
+A user with an authenticator app gets a :class:`SecondStepRequired` ticket instead of
+tokens; :meth:`AuthService.finish_second_step` turns it and the app code into tokens
+(ADR-031). Permissions in ``rbac.SECOND_FACTOR_PERMISSIONS`` need such a sign-in.
 """
 
 from __future__ import annotations
@@ -11,12 +15,12 @@ import hmac
 import secrets
 import uuid
 from dataclasses import dataclass, replace
-from datetime import datetime
 
 from ihub.auth.config import AuthConfig, Clock
 from ihub.auth.email_codes import EmailCodeService
 from ihub.auth.errors import (
     AccountDeactivatedError,
+    AuthError,
     ConflictError,
     IdentityRejectedError,
     InvalidRequestError,
@@ -26,12 +30,32 @@ from ihub.auth.errors import (
     PermissionDeniedError,
 )
 from ihub.auth.google import GoogleOAuthClient
-from ihub.auth.models import AuthEvent, Avatar, Principal, SignInMethod, User, UserStatus
+from ihub.auth.models import (
+    AuthEvent,
+    Avatar,
+    Principal,
+    SessionInfo,
+    SignInMethod,
+    User,
+    UserStatus,
+)
+from ihub.auth.notices import AccountNotices
 from ihub.auth.profile import clean_name, clean_phone, image_type
-from ihub.auth.rbac import DEFAULT_ROLE, Permission, Role
+from ihub.auth.rbac import (
+    DEFAULT_ROLE,
+    SECOND_FACTOR_PERMISSIONS,
+    Permission,
+    Role,
+    needs_second_factor,
+)
+from ihub.auth.second_factor import Enrolment, SecondFactorService
 from ihub.auth.store import AuthStore
 from ihub.auth.tokens import (
+    REVOKED_BY_USER,
+    ROLE_CHANGED,
+    SECOND_FACTOR_CHANGED,
     USER_DEACTIVATED,
+    IssuedRefreshToken,
     RefreshTokenReuseError,
     TokenService,
     pkce_pair,
@@ -70,6 +94,27 @@ class SignInResult:
 
 
 @dataclass(frozen=True)
+class SecondStepRequired:
+    """The first step passed; the app code is needed next (ADR-031)."""
+
+    ticket: str
+    expires_in: int
+    next_path: str = DEFAULT_NEXT_PATH
+
+
+@dataclass(frozen=True)
+class SecondFactorStatus:
+    """Whether the user has an authenticator app, and how many recovery codes are left."""
+
+    enrolled: bool
+    recovery_codes_left: int
+    required_for_role: bool
+
+
+SignInOutcome = SignInResult | SecondStepRequired
+
+
+@dataclass(frozen=True)
 class GoogleSignInStart:
     """Where to send the browser, and the signed flow state to keep until the callback."""
 
@@ -98,6 +143,8 @@ class AuthService:
         email_codes: EmailCodeService,
         google: GoogleOAuthClient | None,
         clock: Clock,
+        second_factors: SecondFactorService | None = None,
+        notices: AccountNotices | None = None,
     ) -> None:
         self._config = config
         self._store = store
@@ -105,6 +152,8 @@ class AuthService:
         self._email_codes = email_codes
         self._google = google
         self._clock = clock
+        self._factors = second_factors or SecondFactorService(config, store.second_factors, clock)
+        self._notices = notices or AccountNotices(None, "", config.public_url)
 
     @property
     def allowed_domain(self) -> str:
@@ -138,7 +187,7 @@ class AuthService:
             flow_expires_in=self._tokens.flow_ttl_seconds,
         )
 
-    def finish_google(self, *, code: str, state: str, flow: str) -> SignInResult:
+    def finish_google(self, *, code: str, state: str, flow: str) -> SignInOutcome:
         google = self._require_google()
         data = self._tokens.read_flow(flow)
         expected_state = str(data.get("state", ""))
@@ -153,8 +202,12 @@ class AuthService:
         except IdentityRejectedError as exc:
             self._audit("sign_in_refused", detail=f"google:{exc.reason}")
             raise
-        result = self._sign_in(identity.email, identity.name, SignInMethod.GOOGLE)
-        return replace(result, next_path=safe_next_path(str(data.get("next", ""))))
+        return self._sign_in(
+            identity.email,
+            identity.name,
+            SignInMethod.GOOGLE,
+            next_path=safe_next_path(str(data.get("next", ""))),
+        )
 
     # Email code ------------------------------------------------------------------------
 
@@ -166,10 +219,112 @@ class AuthService:
             resend_after=self._email_codes.resend_after_seconds,
         )
 
-    def finish_email_code(self, *, email: str, code: str) -> SignInResult:
+    def finish_email_code(self, *, email: str, code: str) -> SignInOutcome:
         address = self._config.normalise_email(email)
         self._email_codes.check_code(address, code)
         return self._sign_in(address, None, SignInMethod.EMAIL_CODE)
+
+    # Second step (ADR-031) -------------------------------------------------------------
+
+    def finish_second_step(self, *, ticket: str, code: str) -> SignInResult:
+        """Finish a sign-in with the authenticator app's code or a recovery code."""
+        step = self._tokens.read_step(ticket)
+        user = self._store.users.get(step.user_id)
+        if user is None or not user.is_active:
+            raise InvalidTokenError()
+        try:
+            kind = self._factors.check(user.user_id, code)
+        except AuthError as exc:
+            self._audit("second_step_refused", user_id=user.user_id, detail=exc.reason)
+            raise
+        self._audit("sign_in", user_id=user.user_id, detail=f"{step.method}+{kind}")
+        if kind == "recovery":
+            left = self._factors.recovery_codes_left(user.user_id)
+            self._audit("recovery_code_used", user_id=user.user_id, detail=f"{left} left")
+        result = self._start(user, step.method, second_factor=True)
+        return replace(result, next_path=safe_next_path(step.next_path))
+
+    def needs_second_factor(self, principal: Principal, permission: Permission) -> bool:
+        """True when ``permission`` needs a sign-in with the second step this one lacks."""
+        return (
+            self._config.require_second_factor
+            and permission in SECOND_FACTOR_PERMISSIONS
+            and not principal.second_factor
+        )
+
+    def second_factor_status(self, principal: Principal) -> SecondFactorStatus:
+        user = self.current_user(principal)
+        return SecondFactorStatus(
+            enrolled=self._factors.is_enrolled(user.user_id),
+            recovery_codes_left=self._factors.recovery_codes_left(user.user_id),
+            required_for_role=self._config.require_second_factor and needs_second_factor(user.role),
+        )
+
+    def begin_second_factor(self, principal: Principal) -> Enrolment:
+        user = self.current_user(principal)
+        return self._factors.begin(user.user_id, user.email)
+
+    def confirm_second_factor(
+        self, principal: Principal, code: str
+    ) -> tuple[SignInResult, list[str]]:
+        """Turn the app on with its first code.
+
+        Every earlier sign-in ends (none passed the second step), and this browser gets a
+        new one that did.
+        """
+        user = self.current_user(principal)
+        codes = self._factors.confirm(user.user_id, code)
+        self._tokens.revoke_user(user.user_id, SECOND_FACTOR_CHANGED)
+        self._audit("second_factor_enabled", user_id=user.user_id, actor_id=user.user_id)
+        self._notices.second_factor_changed(user.email, enabled=True, by_admin=False)
+        return self._start(user, "second_factor_setup", second_factor=True, notify=False), codes
+
+    def remove_second_factor(self, principal: Principal, code: str) -> None:
+        """Remove your own app after one last code; every sign-in ends."""
+        user = self.current_user(principal)
+        self._factors.check(user.user_id, code)
+        self._drop_second_factor(user, actor=user)
+
+    def reset_second_factor(self, actor: Principal, user_id: str) -> User:
+        """An administrator removes someone's app (lost phone and no recovery codes)."""
+        current_actor = self._admin(actor)
+        user = self._store.users.get(user_id)
+        if user is None:
+            raise NotFoundError("No such user.")
+        self._drop_second_factor(user, actor=current_actor)
+        return user
+
+    # Sessions (ADR-031) ----------------------------------------------------------------
+
+    def list_sessions(self, principal: Principal) -> list[SessionInfo]:
+        user = self.current_user(principal)
+        return self._store.refresh_tokens.active_sessions(user.user_id, self._clock())
+
+    def revoke_session(self, principal: Principal, session_id: str) -> None:
+        """Sign out one of your own sessions."""
+        sessions = {item.session_id for item in self.list_sessions(principal)}
+        if session_id not in sessions:
+            raise NotFoundError("No such session.")
+        self._tokens.revoke_family(session_id, REVOKED_BY_USER)
+        self._audit("session_revoked", user_id=principal.user_id, actor_id=principal.user_id)
+
+    def revoke_other_sessions(self, principal: Principal) -> int:
+        """Sign out every session except this one; returns how many ended."""
+        others = [
+            item.session_id
+            for item in self.list_sessions(principal)
+            if item.session_id != principal.session_id
+        ]
+        for session_id in others:
+            self._tokens.revoke_family(session_id, REVOKED_BY_USER)
+        if others:
+            self._audit(
+                "session_revoked",
+                user_id=principal.user_id,
+                actor_id=principal.user_id,
+                detail=f"{len(others)} other sessions",
+            )
+        return len(others)
 
     # Session ---------------------------------------------------------------------------
 
@@ -184,7 +339,7 @@ class AuthService:
             self._tokens.revoke_family(record.family_id, USER_DEACTIVATED)
             raise InvalidTokenError()
         issued = self._tokens.rotate(record)
-        return self._result(user, issued.token, issued.expires_at)
+        return self._result(user, issued)
 
     def sign_out(self, refresh_token: str) -> None:
         record = self._tokens.end_session(refresh_token)
@@ -298,11 +453,7 @@ class AuthService:
         themselves, so the acting administrator always remains: at least one active
         administrator exists after every change.
         """
-        current_actor = self._store.users.get(actor.user_id)
-        if current_actor is None or not current_actor.is_active:
-            raise InvalidTokenError()
-        if Permission.USERS_MANAGE not in current_actor.permissions:
-            raise PermissionDeniedError("Your role does not allow this.", reason="users:manage")
+        current_actor = self._admin(actor)
         user = self._store.users.get(user_id)
         if user is None:
             raise NotFoundError("No such user.")
@@ -316,12 +467,7 @@ class AuthService:
             )
         self._store.users.update(updated)
         if updated.role is not user.role:
-            self._audit(
-                "role_changed",
-                user_id=user.user_id,
-                actor_id=current_actor.user_id,
-                detail=f"{user.role.value}->{updated.role.value}",
-            )
+            self._role_changed(user, updated, current_actor)
         if updated.status is not user.status:
             self._audit(
                 "status_changed",
@@ -335,12 +481,54 @@ class AuthService:
 
     # Internals -------------------------------------------------------------------------
 
+    def _admin(self, actor: Principal) -> User:
+        """The acting administrator as stored now (a demoted admin's token is not enough)."""
+        current_actor = self._store.users.get(actor.user_id)
+        if current_actor is None or not current_actor.is_active:
+            raise InvalidTokenError()
+        if Permission.USERS_MANAGE not in current_actor.permissions:
+            raise PermissionDeniedError("Your role does not allow this.", reason="users:manage")
+        return current_actor
+
+    def _role_changed(self, user: User, updated: User, actor: User) -> None:
+        """Audit it, sign the user out everywhere, and tell them and every administrator."""
+        change = f"{user.role.value}->{updated.role.value}"
+        self._audit("role_changed", user_id=user.user_id, actor_id=actor.user_id, detail=change)
+        self._tokens.revoke_user(user.user_id, ROLE_CHANGED)
+        admins = [
+            item.email
+            for item in self._store.users.list_all()
+            if item.is_active and Permission.USERS_MANAGE in item.permissions
+        ]
+        self._notices.role_changed(
+            [*admins, user.email],
+            account=user.email,
+            old=user.role.value,
+            new=updated.role.value,
+            actor=actor.email,
+        )
+
+    def _drop_second_factor(self, user: User, *, actor: User) -> None:
+        if not self._factors.remove(user.user_id):
+            raise NotFoundError("Two-step sign-in is not set up for this account.")
+        self._tokens.revoke_user(user.user_id, SECOND_FACTOR_CHANGED)
+        by_admin = actor.user_id != user.user_id
+        self._audit("second_factor_removed", user_id=user.user_id, actor_id=actor.user_id)
+        self._notices.second_factor_changed(user.email, enabled=False, by_admin=by_admin)
+
     def _require_google(self) -> GoogleOAuthClient:
         if self._google is None:
             raise MethodUnavailableError("Sign-in with Google is not available yet.")
         return self._google
 
-    def _sign_in(self, email: str, name: str | None, method: SignInMethod) -> SignInResult:
+    def _sign_in(
+        self,
+        email: str,
+        name: str | None,
+        method: SignInMethod,
+        *,
+        next_path: str = DEFAULT_NEXT_PATH,
+    ) -> SignInOutcome:
         address = self._config.normalise_email(email)
         now = self._clock()
         bootstrap_admin = address in self._config.bootstrap_admins
@@ -370,18 +558,33 @@ class AuthService:
                 last_sign_in_at=now,
             )
             self._store.users.update(user)
+        if self._factors.is_enrolled(user.user_id):
+            self._audit("sign_in_first_step", user_id=user.user_id, detail=method.value)
+            return SecondStepRequired(
+                ticket=self._tokens.sign_step(user.user_id, next_path, method.value),
+                expires_in=self._tokens.step_ttl_seconds,
+                next_path=next_path,
+            )
         self._audit("sign_in", user_id=user.user_id, detail=method.value)
-        issued = self._tokens.start_session(user.user_id)
-        return self._result(user, issued.token, issued.expires_at)
+        return replace(self._start(user, method.value, second_factor=False), next_path=next_path)
 
-    def _result(self, user: User, refresh_token: str, refresh_expires_at: datetime) -> SignInResult:
+    def _start(
+        self, user: User, method: str, *, second_factor: bool, notify: bool = True
+    ) -> SignInResult:
+        """A new sign-in (refresh-token family); holders of sensitive roles are told of it."""
+        issued = self._tokens.start_session(user.user_id, second_factor=second_factor)
+        if notify and needs_second_factor(user.role):
+            self._notices.new_sign_in(user.email, self._clock(), method, second_factor)
+        return self._result(user, issued)
+
+    def _result(self, user: User, issued: IssuedRefreshToken) -> SignInResult:
         now = self._clock()
         return SignInResult(
             user=user,
-            access_token=self._tokens.access_token(user),
+            access_token=self._tokens.access_token(user, issued.record),
             access_expires_in=self._tokens.access_ttl_seconds,
-            refresh_token=refresh_token,
-            refresh_expires_in=max(0, int((refresh_expires_at - now).total_seconds())),
+            refresh_token=issued.token,
+            refresh_expires_in=max(0, int((issued.expires_at - now).total_seconds())),
         )
 
     def _audit(

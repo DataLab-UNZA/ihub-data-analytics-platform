@@ -1,8 +1,10 @@
 """FastAPI layer for authentication (ADR-010): dependencies and routes.
 
 - ``current_principal`` reads ``Authorization: Bearer <access token>`` (401 without one).
-- ``require(permission)`` adds the RBAC check (403 when the role lacks the permission).
-- ``/api/auth/*``: sign in with Google or an email code, refresh, sign out, who am I.
+- ``require(permission)`` adds the RBAC check (403 when the role lacks the permission, or
+  when the permission needs two-step sign-in and this sign-in did not pass it, ADR-031).
+- ``/api/auth/*``: sign in with Google or an email code (then the app code, when set up),
+  refresh, sign out, who am I, two-step set-up and the list of signed-in sessions.
   Sign-in and refresh routes carry the app's rate limits (:mod:`ihub.security.policies`).
 - ``/api/admin/*``: users, roles and audit events, for holders of ``users:manage``.
 
@@ -21,10 +23,16 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from ihub.auth.errors import InvalidRequestError, NotAuthenticatedError, PermissionDeniedError
-from ihub.auth.models import AuthEvent, Principal, User, UserStatus
+from ihub.auth.models import AuthEvent, Principal, SessionInfo, User, UserStatus
 from ihub.auth.profile import MAX_AVATAR_BYTES
 from ihub.auth.rbac import ROLE_PERMISSIONS, Permission, Role
-from ihub.auth.service import AuthService, SignInResult
+from ihub.auth.service import (
+    AuthService,
+    SecondFactorStatus,
+    SecondStepRequired,
+    SignInOutcome,
+    SignInResult,
+)
 from ihub.security.policies import SIGN_IN_FINISH, SIGN_IN_START, TOKEN_REFRESH, rate_limit
 
 AuthServiceProvider = Callable[[], AuthService]
@@ -60,13 +68,32 @@ PrincipalDep = Annotated[Principal, Depends(current_principal)]
 def require(permission: Permission) -> Callable[..., Principal]:
     """A dependency that admits only callers whose role grants ``permission``."""
 
-    def dependency(principal: PrincipalDep) -> Principal:
+    def dependency(principal: PrincipalDep, service: AuthServiceDep) -> Principal:
         if not principal.has(permission):
             raise PermissionDeniedError("Your role does not allow this.", reason=permission.value)
+        _check_second_factor(service, principal, permission)
         return principal
 
     dependency.__name__ = f"require_{permission.name.lower()}"
     return dependency
+
+
+SECOND_FACTOR_REASON = "second_factor_required"
+"""Sent as the ``X-iHub-Reason`` header, so the web app can offer the set-up page."""
+SECOND_FACTOR_MESSAGE = (
+    "This needs two-step sign-in. Set it up under My account, then sign in again."
+)
+
+
+def _check_second_factor(
+    service: AuthService, principal: Principal, permission: Permission
+) -> None:
+    if service.needs_second_factor(principal, permission):
+        raise PermissionDeniedError(
+            SECOND_FACTOR_MESSAGE,
+            reason=SECOND_FACTOR_REASON,
+            headers={"X-iHub-Reason": SECOND_FACTOR_REASON},
+        )
 
 
 def current_admin(principal: PrincipalDep, service: AuthServiceDep) -> Principal:
@@ -78,7 +105,14 @@ def current_admin(principal: PrincipalDep, service: AuthServiceDep) -> Principal
     user = service.current_user(principal)
     if Permission.USERS_MANAGE not in user.permissions:
         raise PermissionDeniedError("Your role does not allow this.", reason="users:manage")
-    return Principal(user_id=user.user_id, email=user.email, role=user.role)
+    _check_second_factor(service, principal, Permission.USERS_MANAGE)
+    return Principal(
+        user_id=user.user_id,
+        email=user.email,
+        role=user.role,
+        session_id=principal.session_id,
+        second_factor=principal.second_factor,
+    )
 
 
 AdminDep = Annotated[Principal, Depends(current_admin)]
@@ -184,6 +218,80 @@ class TokenOut(BaseModel):
         )
 
 
+class SecondStepOut(BaseModel):
+    """The first step passed; send ``ticket`` with the app code to /second-step."""
+
+    second_step_required: bool = True
+    ticket: str
+    expires_in: int
+    next: str
+
+
+def sign_in_out(outcome: SignInOutcome) -> TokenOut | SecondStepOut:
+    """The response for a sign-in: tokens, or the ticket for the second step."""
+    if isinstance(outcome, SecondStepRequired):
+        return SecondStepOut(
+            ticket=outcome.ticket, expires_in=outcome.expires_in, next=outcome.next_path
+        )
+    return TokenOut.of(outcome)
+
+
+class SecondStepIn(BaseModel):
+    ticket: str = Field(min_length=1, max_length=2048)
+    code: str = Field(min_length=1, max_length=32)
+
+
+class SecondFactorStatusOut(BaseModel):
+    enrolled: bool
+    recovery_codes_left: int
+    required_for_role: bool
+    this_session: bool
+
+    @classmethod
+    def of(cls, status_: SecondFactorStatus, principal: Principal) -> SecondFactorStatusOut:
+        return cls(
+            enrolled=status_.enrolled,
+            recovery_codes_left=status_.recovery_codes_left,
+            required_for_role=status_.required_for_role,
+            this_session=principal.second_factor,
+        )
+
+
+class EnrolmentOut(BaseModel):
+    secret: str
+    uri: str
+    qr_svg: str
+
+
+class SecondFactorConfirmOut(BaseModel):
+    tokens: TokenOut
+    recovery_codes: list[str]
+
+
+class CodeIn(BaseModel):
+    code: str = Field(min_length=1, max_length=32)
+
+
+class SessionOut(BaseModel):
+    id: str
+    started_at: datetime
+    last_active_at: datetime
+    expires_at: datetime
+    second_factor: bool
+    current: bool
+
+    @classmethod
+    def of(cls, session: SessionInfo, principal: Principal) -> SessionOut:
+        return cls(
+            id=session.session_id,
+            started_at=session.started_at,
+            last_active_at=session.last_active_at,
+            expires_at=session.expires_at,
+            second_factor=session.second_factor,
+            current=session.session_id == principal.session_id,
+        )
+
+
 class MethodsOut(BaseModel):
     google: bool
     email_code: bool
@@ -251,10 +359,10 @@ def build_auth_router() -> APIRouter:
     @router.post("/google/callback", dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))])
     def google_callback(
         body: GoogleCallbackIn, service: AuthServiceDep, response: Response
-    ) -> TokenOut:
+    ) -> TokenOut | SecondStepOut:
         """Finish Google sign-in with the code and state Google returned."""
         _no_store(response)
-        return TokenOut.of(service.finish_google(code=body.code, state=body.state, flow=body.flow))
+        return sign_in_out(service.finish_google(code=body.code, state=body.state, flow=body.flow))
 
     @router.post(
         "/email/request",
@@ -269,10 +377,10 @@ def build_auth_router() -> APIRouter:
     @router.post("/email/verify", dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))])
     def email_verify(
         body: EmailCodeVerifyIn, service: AuthServiceDep, response: Response
-    ) -> TokenOut:
-        """Sign in with the emailed code."""
+    ) -> TokenOut | SecondStepOut:
+        """Sign in with the emailed code (then the app code, when two-step is set up)."""
         _no_store(response)
-        return TokenOut.of(service.finish_email_code(email=body.email, code=body.code))
+        return sign_in_out(service.finish_email_code(email=body.email, code=body.code))
 
     @router.post("/refresh", dependencies=[Depends(rate_limit(*TOKEN_REFRESH))])
     def refresh(body: RefreshIn, service: AuthServiceDep, response: Response) -> TokenOut:
@@ -346,7 +454,73 @@ def build_auth_router() -> APIRouter:
             service.confirm_email_change(principal, new_email=body.email, code=body.code)
         )
 
+    _add_second_factor_routes(router)
+    _add_session_routes(router)
     return router
+
+
+def _add_second_factor_routes(router: APIRouter) -> None:
+    """The second sign-in step and your own two-step set-up (ADR-031)."""
+
+    @router.post("/second-step", dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))])
+    def second_step(body: SecondStepIn, service: AuthServiceDep, response: Response) -> TokenOut:
+        """Finish signing in with the authenticator app's code or a recovery code."""
+        _no_store(response)
+        return TokenOut.of(service.finish_second_step(ticket=body.ticket, code=body.code))
+
+    @router.get("/me/second-factor")
+    def second_factor_status(
+        principal: PrincipalDep, service: AuthServiceDep
+    ) -> SecondFactorStatusOut:
+        return SecondFactorStatusOut.of(service.second_factor_status(principal), principal)
+
+    @router.post("/me/second-factor/setup")
+    def second_factor_setup(
+        principal: PrincipalDep, service: AuthServiceDep, response: Response
+    ) -> EnrolmentOut:
+        """A secret for the app (the same one for 15 minutes), as text and a QR code."""
+        _no_store(response)
+        enrolment = service.begin_second_factor(principal)
+        return EnrolmentOut(secret=enrolment.secret, uri=enrolment.uri, qr_svg=enrolment.qr_svg)
+
+    @router.post("/me/second-factor/confirm", dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))])
+    def second_factor_confirm(
+        body: CodeIn,
+        principal: PrincipalDep,
+        service: AuthServiceDep,
+        response: Response,
+    ) -> SecondFactorConfirmOut:
+        """Turn two-step on with the app's first code; returns new tokens and recovery codes."""
+        _no_store(response)
+        result, codes = service.confirm_second_factor(principal, body.code)
+        return SecondFactorConfirmOut(tokens=TokenOut.of(result), recovery_codes=codes)
+
+    @router.post(
+        "/me/second-factor/remove",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=[Depends(rate_limit(*SIGN_IN_FINISH))],
+    )
+    def second_factor_remove(
+        body: CodeIn, principal: PrincipalDep, service: AuthServiceDep
+    ) -> None:
+        """Turn two-step off with a current code; every session is signed out."""
+        service.remove_second_factor(principal, body.code)
+
+
+def _add_session_routes(router: APIRouter) -> None:
+    """Your signed-in sessions under ``/api/auth/me/sessions`` (ADR-031)."""
+
+    @router.get("/me/sessions")
+    def sessions(principal: PrincipalDep, service: AuthServiceDep) -> list[SessionOut]:
+        return [SessionOut.of(item, principal) for item in service.list_sessions(principal)]
+
+    @router.post("/me/sessions/{session_id}/revoke", status_code=status.HTTP_204_NO_CONTENT)
+    def revoke_session(session_id: str, principal: PrincipalDep, service: AuthServiceDep) -> None:
+        service.revoke_session(principal, session_id)
+
+    @router.post("/me/sessions/revoke-others")
+    def revoke_others(principal: PrincipalDep, service: AuthServiceDep) -> dict[str, int]:
+        return {"revoked": service.revoke_other_sessions(principal)}
 
 
 def build_admin_router() -> APIRouter:
@@ -367,6 +541,11 @@ def build_admin_router() -> APIRouter:
         """Change a user's role or status. At least one active administrator must remain."""
         updated = service.update_user(actor, user_id, role=body.role, status=body.status)
         return UserOut.of(updated)
+
+    @router.post("/users/{user_id}/second-factor/reset")
+    def reset_second_factor(user_id: str, service: AuthServiceDep, actor: AdminDep) -> UserOut:
+        """Remove a user's authenticator app (lost phone); they are signed out everywhere."""
+        return UserOut.of(service.reset_second_factor(actor, user_id))
 
     @router.get("/roles")
     def roles(_: AdminDep) -> list[RoleOut]:

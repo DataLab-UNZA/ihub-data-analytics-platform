@@ -167,14 +167,18 @@ def make_harness(
     bootstrap_admins: frozenset[str] = frozenset({ADMIN}),
     domain: str = DOMAIN,
     store: AuthStore | None = None,
+    require_second_factor: bool = False,
 ) -> Harness:
     clock = FakeClock()
+    # Two-step sign-in is off unless a test asks for it (tests/test_auth_second_factor.py),
+    # so the other tests can use sensitive permissions after one sign-in.
     config = AuthConfig(
         secret=SECRET,
         allowed_domain=domain,
         environment="development",
         public_url=PUBLIC_URL,
         bootstrap_admins=bootstrap_admins,
+        require_second_factor=require_second_factor,
     )
     db_path = tmp_path / "auth.sqlite"
     if store is None:
