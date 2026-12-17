@@ -25,6 +25,7 @@ readonly DATA_DIR=${IHUB_DATA_DIR:-/var/lib/ihub}
 readonly BACKUP_DIR=${IHUB_BACKUP_DIR:-/var/backups/ihub}
 readonly LOG_DIR=${IHUB_LOG_DIR:-/var/log/ihub}
 readonly HTTP_PORT=${IHUB_HTTP_PORT:-80}
+readonly HTTPS_PORT=${IHUB_HTTPS_PORT:-443}
 readonly PG_PORT=${IHUB_PG_PORT:-5432}
 readonly WAIT_SECONDS=${IHUB_HEALTH_TIMEOUT:-300}
 readonly PROJECT=${IHUB_PROJECT:-ihub}
@@ -88,6 +89,7 @@ IHUB_DATA_DIR=$DATA_DIR
 IHUB_BACKUP_DIR=$BACKUP_DIR
 IHUB_LOG_DIR=$LOG_DIR
 IHUB_HTTP_PORT=$HTTP_PORT
+IHUB_HTTPS_PORT=$HTTPS_PORT
 IHUB_PG_PORT=$PG_PORT
 ENV
 docker compose --project-name "$PROJECT" --project-directory "$staged" -f "$staged/compose.yaml" config --quiet ||

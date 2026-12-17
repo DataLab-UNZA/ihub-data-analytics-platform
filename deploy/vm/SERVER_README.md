@@ -19,6 +19,8 @@ files, backups, timers, disk).
 | Docker volume `ihub_pgdata` | PostgreSQL's data (accounts, saved dashboards, reporting, research marts) | the app |
 | `/usr/local/sbin/ihub-deploy` | the only command GitHub's key may run: deploy a commit, or `refresh-data` | `install.sh` |
 | `/usr/local/bin/ihub-status` | the status screen | `install.sh` |
+| `/usr/local/sbin/ihub-cert` | HTTPS: `issue <name> <email>` once, then `ihub-cert.timer` renews by itself; `status` shows the expiry | `install.sh` |
+| `/var/lib/ihub/letsencrypt` | the HTTPS certificate and its key (root only) | certbot, through `ihub-cert` |
 | `/usr/local/sbin/ihub-harden` | the server's hardening: firewall, fail2ban, kernel and SSH settings, security updates (safe to run again) | `install.sh` |
 | `/var/log/ihub/edge/error.log` | requests Nginx refused, read by fail2ban (7 days kept) | Nginx |
 | `/etc/ihub/trusted-cidrs` | address ranges fail2ban never bans, one per line (optional) | a person |

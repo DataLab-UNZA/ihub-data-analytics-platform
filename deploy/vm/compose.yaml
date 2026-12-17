@@ -1,12 +1,14 @@
 # The iHub stack on the VM (ADR-024), run by deploy.sh as the Compose project "ihub":
 #
-#   nginx    the only public container (port 80), forwards to the web app
+#   nginx    the only public container (ports 80 and 443), forwards to the web app; HTTPS
+#            once deploy/vm/ihub-cert has a certificate (ADR-029), HTTP only before
 #   web      Next.js front end; calls the API inside the stack
 #   api      FastAPI; reads the research data file and keeps the app's data in PostgreSQL
 #   postgres PostgreSQL 17; listens on the server's localhost only (DBeaver via SSH tunnel)
 #   jobs (profile "jobs", started by systemd timers, never left running):
 #     warehouse  installs the newest data release and loads the mart into PostgreSQL
 #     backup     a checked pg_dump of the whole database, kept IHUB_BACKUP_DAYS days
+#     certbot    issues and renews the Let's Encrypt certificate (run by ihub-cert)
 #
 # deploy.sh writes .env beside this file: IHUB_TAG (the commit whose images run) and the
 # host folders. Secrets come from the env files in IHUB_CONF_DIR, never from this file.
@@ -125,11 +127,18 @@ services:
     pids_limit: 64
     ulimits:
       nofile: { soft: 8192, hard: 8192 }
+    # Writes the configuration (HTTPS when there is a certificate), then starts Nginx.
+    entrypoint: ["/bin/sh", "/etc/nginx/ihub/select-site.sh"]
+    command: ["nginx", "-g", "daemon off;"]
     volumes:
-      - ./nginx/ihub.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx:/etc/nginx/ihub:ro
+      - ${IHUB_DATA_DIR:?}/letsencrypt:/etc/letsencrypt:ro
+      - ${IHUB_DATA_DIR:?}/acme:/var/www/acme:ro
       # A copy of Nginx's warnings (refused requests) for the server's fail2ban.
       - ${IHUB_LOG_DIR:-/var/log/ihub}/edge:/var/log/ihub-edge
-    ports: ["${IHUB_HTTP_PORT:-80}:80"]
+    ports:
+      - "${IHUB_HTTP_PORT:-80}:80"
+      - "${IHUB_HTTPS_PORT:-443}:443"
     networks: [edge]
     depends_on:
       web: { condition: service_healthy }
@@ -185,6 +194,19 @@ services:
     networks: [app]
     depends_on:
       postgres: { condition: service_healthy }
+
+  certbot:
+    image: certbot/certbot:v5.3.1
+    profiles: [jobs]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    volumes:
+      - ${IHUB_DATA_DIR:?}/letsencrypt:/etc/letsencrypt
+      - ${IHUB_DATA_DIR:?}/acme:/var/www/acme
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [edge]
 
 networks:
   app: {}

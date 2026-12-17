@@ -128,6 +128,7 @@ jobs:
       - name: Check the VM scripts (shellcheck)
         run: >-
           shellcheck deploy/vm/*.sh deploy/vm/ihub-deploy deploy/vm/ihub-status deploy/vm/ihub-harden
+          deploy/vm/ihub-cert deploy/vm/nginx/select-site.sh
           deploy/vm/postgres/initdb/*.sh
           tests/vm/*.sh
 
