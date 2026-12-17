@@ -118,7 +118,8 @@ def _title_key(text: Any) -> str:
 def differences(records: list[SourceRecordInfo]) -> dict[str, list[dict[str, Any]]]:
     """For title, DOI, year and venue: each distinct value with the sources that give it, when
     the sources give more than one, the commonest first. Values differing only in case or
-    punctuation agree."""
+    punctuation agree.
+    """
     keyed: dict[str, Callable[[Any], Any]] = {
         "title": _title_key,
         "doi": lambda value: str(value).lower(),

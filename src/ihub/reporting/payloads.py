@@ -156,7 +156,8 @@ class SourceSystem(StrEnum):
 
 class SourceRecord(_Payload):
     """One harvested record, named by its source's own id: stable across rebuilds of the mart,
-    unlike the mart's publication key (ADR-026)."""
+    unlike the mart's publication key (ADR-026).
+    """
 
     source_system: SourceSystem
     source_record_id: Annotated[str, Field(min_length=1, max_length=300), AfterValidator(_required)]

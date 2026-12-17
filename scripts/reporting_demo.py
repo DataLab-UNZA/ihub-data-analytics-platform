@@ -192,7 +192,8 @@ def _receive(url: str, part: Path) -> None:
 
 def download(url: str, target: Path, attempts: int = 8) -> None:
     """Save ``url`` as ``target``, carrying on after interruptions and leaving no
-    half-written file behind."""
+    half-written file behind.
+    """
     part = target.with_name(target.name + ".part")
     target.parent.mkdir(parents=True, exist_ok=True)
     part.unlink(missing_ok=True)  # an old part may belong to an older release
@@ -514,7 +515,8 @@ def front_server(accounts: DemoAccounts, port: int, web_port: int) -> ThreadingH
 
         def _cookies(self, header: str) -> str:
             """Drop an access token left by an earlier run, which would trap the browser
-            between the sign-in page and the app until it expired."""
+            between the sign-in page and the app until it expired.
+            """
             try:
                 token = SimpleCookie(header).get("ihub_at")
             except CookieError:

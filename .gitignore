@@ -40,3 +40,8 @@ transform/.user.yml
 # Context pack (published on the context-pack release, never committed)
 docs/context-pack.md
 dist/
+
+# Test coverage data
+.coverage
+.coverage.*
+coverage.xml

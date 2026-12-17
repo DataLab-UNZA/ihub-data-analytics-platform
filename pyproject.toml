@@ -36,6 +36,10 @@ dev = [
     "dbt-core>=1.12.6",
     "dbt-duckdb>=1.11.1",
     "responses>=0.25",
+    "basedpyright>=1.40.2",
+    "pytest-cov>=7.1.0",
+    "diff-cover>=12.0.0",
+    "pip-audit>=2.10.1",
 ]
 pipeline = [
     "dbt-core>=1.8",
@@ -55,7 +59,132 @@ target-version = "py312"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "N"]
+# Style, correctness, security (S, bandit), complexity (C90), docstrings (D), type hints
+# (ANN), pytest style (PT), returns (RET), pylint (PL) and exception style (TRY).
+select = [
+    "E", "F", "W", "I", "B", "UP", "SIM", "N",
+    "S", "C90", "D", "ANN", "PT", "RET", "PL", "TRY",
+]
+ignore = [
+    "TRY003", # iHub's exceptions carry the plain-English message the user sees
+    "D401",   # docstrings may open with a noun phrase ("The media type of ...")
+    "D105",   # magic methods need no docstring
+    "D107",   # __init__ is documented on its class (Google convention)
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests: plain asserts and literal expectations are the point; fake secrets and SQL are fixtures;
+# a test's name is its documentation.
+"tests/**" = ["S101", "S105", "S106", "S608", "D", "ANN", "PLR2004", "PLC0415"]
+# Debt baseline (M0 of docs/hardening/PLAN.md): the rules each file did not yet meet when the
+# stricter rules were switched on. Entries may only shrink: a change that touches a file fixes
+# its entry's codes and deletes them; never add a file or a code here.
+"scripts/make_context_pack.py" = ["C901", "D103", "PLR0912", "PLW2901", "S603"]
+"scripts/reporting_demo.py" = ["C901", "D101", "D102", "D103", "D205", "PLR0912", "PLR0915", "PLR2004", "PLW1510", "PLW2901", "RET503", "S310", "S603", "TRY300"]
+"scripts/staff_near_misses.py" = ["D103", "PLR2004"]
+"src/ihub/api/app.py" = ["D102", "D205", "PLW0108"]
+"src/ihub/api/explore_routes.py" = ["ANN401", "D101", "D102"]
+"src/ihub/api/members.py" = ["PLR0913", "PLR0917"]
+"src/ihub/api/routes.py" = ["C901", "PLR0913", "PLR0915", "PLR0917"]
+"src/ihub/auth/api.py" = ["C901", "D101", "D102", "S105"]
+"src/ihub/auth/config.py" = ["D102"]
+"src/ihub/auth/email_codes.py" = ["D102"]
+"src/ihub/auth/google.py" = ["ANN401", "D102", "PLR2004", "S105"]
+"src/ihub/auth/models.py" = ["D102"]
+"src/ihub/auth/postgres_store.py" = ["D102"]
+"src/ihub/auth/profile.py" = ["PLR2004"]
+"src/ihub/auth/service.py" = ["D102", "PLR2004"]
+"src/ihub/auth/sqlite_store.py" = ["D102", "S608"]
+"src/ihub/auth/store.py" = ["D102"]
+"src/ihub/auth/tokens.py" = ["D102", "D103"]
+"src/ihub/connectors/oai_pmh.py" = ["ANN401", "D205", "PLR2004"]
+"src/ihub/connectors/ojs.py" = ["ANN401", "PLR2004"]
+"src/ihub/connectors/openalex.py" = ["PLR2004"]
+"src/ihub/connectors/orcid.py" = ["ANN401", "PLR2004", "S105"]
+"src/ihub/ingest/raw.py" = ["S608"]
+"src/ihub/mail/__main__.py" = ["D103"]
+"src/ihub/mail/registry.py" = ["D103"]
+"src/ihub/mail/transport.py" = ["D102"]
+"src/ihub/mart/coverage.py" = ["PLR0917", "S608"]
+"src/ihub/mart/explore.py" = ["ANN401", "C901", "D101", "D102", "D103", "PLR2004", "S608", "TRY301"]
+"src/ihub/mart/explore_guides.py" = ["ANN401", "D101"]
+"src/ihub/mart/publication_matching.py" = ["D205", "S608"]
+"src/ihub/mart/reporting.py" = ["D205", "S608"]
+"src/ihub/reporting/api.py" = ["C901", "D101", "D103", "D205", "PLR0913", "PLR0915", "PLR0917"]
+"src/ihub/reporting/charts.py" = ["ANN001", "ANN003", "ANN202"]
+"src/ihub/reporting/export_docx.py" = ["ANN202", "C901", "D103", "PLR0912"]
+"src/ihub/reporting/export_pdf.py" = ["ANN001", "D103"]
+"src/ihub/reporting/export_pptx.py" = ["ANN001", "ANN202", "D103", "PLR0917"]
+"src/ihub/reporting/export_xlsx.py" = ["ANN202", "D103"]
+"src/ihub/reporting/matching.py" = ["ANN401", "D101", "D102", "D205"]
+"src/ihub/reporting/models.py" = ["D101", "PLR2004"]
+"src/ihub/reporting/payloads.py" = ["D101", "D205"]
+"src/ihub/reporting/pdf_details.py" = ["ANN401", "C901", "D101", "D205", "PLR0912", "PLR0915", "PLR2004", "S110", "S112", "TRY301"]
+"src/ihub/reporting/postgres_store.py" = ["ANN401", "D102", "S608"]
+"src/ihub/reporting/report.py" = ["ANN001", "D101", "D102"]
+"src/ihub/reporting/service.py" = ["D101", "D102", "D205", "PLR0917", "PLW2901"]
+"src/ihub/reporting/sqlite_store.py" = ["D102", "S608"]
+"src/ihub/reporting/store.py" = ["D101", "D102"]
+"src/ihub/reporting/suggestions.py" = ["D101", "D205", "PLR2004"]
+"src/ihub/reporting/summary.py" = ["D103", "PLR2004"]
+"src/ihub/settings.py" = ["D101", "D103"]
+"src/ihub/staff/attribution.py" = ["C901", "PLR0912", "PLR0915"]
+"src/ihub/staff/matching.py" = ["PLR0911", "PLR2004"]
+"src/ihub/staff/names.py" = ["D102"]
+"src/ihub/staff/roster.py" = ["D102"]
+"src/ihub/staff/sources.py" = ["D102"]
+"src/ihub/students/analytics.py" = ["ANN401", "C901", "D102", "D103", "PLR0917", "PLR2004"]
+"src/ihub/students/records.py" = ["D103"]
+"src/ihub/students/source.py" = ["D102"]
+"src/ihub/warehouse/__main__.py" = ["TRY401"]
+"src/ihub/warehouse/load.py" = ["ANN401", "D102", "S608"]
+"src/ihub/warehouse/refresh.py" = ["PLR2004"]
+"src/ihub/workspace/api.py" = ["C901", "D101", "D103"]
+"src/ihub/workspace/documents.py" = ["ANN401"]
+"src/ihub/workspace/models.py" = ["D101"]
+"src/ihub/workspace/postgres_store.py" = ["D102"]
+"src/ihub/workspace/service.py" = ["ANN401", "D102", "PLC0415"]
+"src/ihub/workspace/sqlite_store.py" = ["D101", "D102"]
+"src/ihub/workspace/store.py" = ["D101", "D102"]
+"tests/dbt_helpers.py" = ["PLR0913"]
+"tests/test_auth_account.py" = ["PT018"]
+"tests/test_auth_api.py" = ["PT018"]
+"tests/test_auth_email_codes.py" = ["PT018"]
+"tests/test_auth_google.py" = ["PT018"]
+"tests/test_auth_tokens.py" = ["PT018"]
+"tests/test_connector_base.py" = ["PT011"]
+"tests/test_dedup_and_marts.py" = ["PT018"]
+"tests/test_dedup_sources.py" = ["PLR0917"]
+"tests/test_explore.py" = ["PT011", "PT018"]
+"tests/test_explore_guides.py" = ["PT018"]
+"tests/test_mail.py" = ["PT018"]
+"tests/test_mart_coverage.py" = ["PT011", "PT018"]
+"tests/test_mart_insights.py" = ["PT011"]
+"tests/test_mart_research.py" = ["PT011"]
+"tests/test_members.py" = ["PT018"]
+"tests/test_postgres_stores.py" = ["PT018"]
+"tests/test_reporting.py" = ["PT011", "PT018"]
+"tests/test_reporting_demo.py" = ["PT018"]
+"tests/test_reporting_matching.py" = ["PT018"]
+"tests/test_reporting_pdf.py" = ["PT018"]
+"tests/test_reporting_publications.py" = ["PT011", "PT018"]
+"tests/test_staff_attribution.py" = ["PT018"]
+"tests/test_stg_dspace_oai.py" = ["PT018"]
+"tests/test_students.py" = ["PLR0913", "PT018"]
+"tests/test_unit_scope.py" = ["PT018"]
+"tests/test_unza_staff.py" = ["PT018"]
+"tests/test_warehouse.py" = ["PT018"]
+"tests/test_workspace.py" = ["PT018"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 8            # keyword-only arguments make long signatures readable
+max-positional-args = 5
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -65,3 +194,22 @@ filterwarnings = [
     # Remove when FastAPI ships a TestClient that no longer triggers it.
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
 ]
+
+[tool.basedpyright]
+# Type checking (M0 of docs/hardening/PLAN.md). "standard" for the code base, with the errors it
+# had when switched on recorded in .basedpyright/baseline.json (they may only shrink); new
+# packages are added to `strict` as they are written.
+include = ["src", "scripts"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+strict = []
+reportMissingTypeStubs = false
+
+[tool.coverage.run]
+source = ["ihub"]
+
+[tool.coverage.report]
+# The floor when coverage checking began (M0 of docs/hardening/PLAN.md); raise it, never lower it.
+fail_under = 93
+show_missing = false
+skip_covered = true

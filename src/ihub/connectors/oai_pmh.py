@@ -150,6 +150,7 @@ class OaiPmhHarvester:
         max_shortfall: See :data:`DEFAULT_MAX_SHORTFALL`.
         verify: ``True`` for the standard CA bundle, or the path of a bundle to use instead
             (see :func:`ihub.connectors.tls.ca_bundle`). Checking is never turned off.
+
     """
 
     def __init__(
@@ -242,7 +243,8 @@ class OaiPmhHarvester:
 
     def _iterate(self, verb: str, params: dict[str, Any], label: str) -> Iterator[Any]:
         """Yield every item Sickle returns for ``verb``, translating errors and checking the
-        number of items against ``completeListSize`` at the end."""
+        number of items against ``completeListSize`` at the end.
+        """
         try:
             items = getattr(self._sickle, verb)(**params)
         except (oaiexceptions.NoRecordsMatch, oaiexceptions.NoSetHierarchy):

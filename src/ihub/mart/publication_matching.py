@@ -52,7 +52,8 @@ def keys_by_title(
 ) -> list[tuple[str, bool]]:
     """``(publication_key, exact)`` for publications whose normalised title equals ``title``'s,
     or, given a year, is very like it (Jaro-Winkler at least ``similarity``) and dated within a
-    year of it. Exact matches come first."""
+    year of it. Exact matches come first.
+    """
     near = "OR (jaro_winkler_similarity(scored.t, given.t) >= ? AND scored.y BETWEEN ? AND ?)"
     sql = f"""
         WITH given AS (SELECT {_NORMALISE.format("?")} AS t),
@@ -149,7 +150,8 @@ def records_by_id(db_path: Path, refs: Sequence[tuple[str, str]]) -> list[dict[s
 
 def searchable_sources(db_path: Path) -> tuple[list[str], list[str]]:
     """The names of the sources that hold publication records, and of those that hold none
-    (not harvested yet, or not reachable at the last run), each in name order."""
+    (not harvested yet, or not reachable at the last run), each in name order.
+    """
     sql = """
         SELECT s.source_name, count(b.source_record_id) > 0
         FROM marts.dim_source_system AS s

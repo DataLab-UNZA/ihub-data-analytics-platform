@@ -257,7 +257,7 @@ def interfaces(budget: int | None = None) -> str:
 
 
 def dbt_models() -> str:
-    """dbt models that exist so far, grouped by layer."""
+    """Dbt models that exist so far, grouped by layer."""
     models = sorted((ROOT / "transform" / "models").rglob("*.sql"))
     if not models:
         return "No dbt models yet (stage 1 adds the first ones)."

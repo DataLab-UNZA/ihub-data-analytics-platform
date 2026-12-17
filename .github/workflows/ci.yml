@@ -23,11 +23,25 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U ihub" --health-interval 5s --health-timeout 5s
           --health-retries 20
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # the whole history, for the secret scan and the diff coverage
+
+      # Secrets must never reach the repository (CLAUDE.md, ADR-028): scan every commit.
+      - name: Scan for secrets (gitleaks)
+        run: |
+          curl -fsSL -o /tmp/gitleaks.tgz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tgz" | sha256sum --check --strict
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+          /tmp/gitleaks git --redact --no-banner --log-opts="--all" .
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: true
 
@@ -42,8 +56,15 @@ jobs:
           uv run ruff check .
           uv run ruff format --check .
 
+      # Errors recorded in .basedpyright/baseline.json when checking began may only go away.
+      - name: Type check (basedpyright)
+        run: uv run basedpyright
+
+      - name: Check dependencies for known vulnerabilities (pip-audit)
+        run: uv run pip-audit --skip-editable --progress-spinner off
+
       - name: Test (pytest)
-        run: uv run pytest
+        run: uv run pytest --cov --cov-report=
 
       # The app's stores again, on PostgreSQL (ADR-024), plus the PostgreSQL-only tests.
       - name: Test the PostgreSQL stores (pytest)
@@ -51,11 +72,21 @@ jobs:
           IHUB_TEST_STORE: postgres
           IHUB_TEST_DATABASE_URL: postgresql://ihub:ihub-test@127.0.0.1:5432/ihub
         run: >-
-          uv run pytest -q tests/test_auth_account.py tests/test_auth_any_domain.py
+          uv run pytest -q --cov --cov-append --cov-report= tests/test_auth_account.py tests/test_auth_any_domain.py
           tests/test_auth_api.py tests/test_auth_email_codes.py tests/test_auth_factory.py
           tests/test_auth_google.py tests/test_auth_service.py tests/test_auth_tokens.py
           tests/test_workspace.py tests/test_reporting.py tests/test_explore_guides.py
           tests/test_postgres_stores.py tests/test_warehouse.py
+
+      # The whole code base may not lose coverage (the floor in pyproject.toml), and the lines a
+      # pull request adds or changes must be at least 90 % covered.
+      - name: Check test coverage
+        run: |
+          uv run coverage report
+          uv run coverage xml
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            uv run diff-cover coverage.xml --compare-branch="origin/${{ github.base_ref }}" --fail-under=90
+          fi
 
   web:
     name: web
@@ -64,10 +95,10 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -75,6 +106,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check dependencies for known vulnerabilities (npm audit)
+        run: npm audit --audit-level=high
 
       - name: Lint (eslint)
         run: npm run lint
@@ -89,7 +123,7 @@ jobs:
     name: deploy-scripts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Check the VM scripts (shellcheck)
         run: >-
@@ -104,7 +138,7 @@ jobs:
             docker compose -f deploy/vm/compose.yaml --profile jobs config --quiet
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: true
 
@@ -112,4 +146,8 @@ jobs:
       # DBeaver login, the mart load, the backup and the rollback (tests/vm/stack_test.sh).
       - name: Test the container deploy end to end
         timeout-minutes: 30
+        # The job's own read-only token: without it the data refresh shares the runner's
+        # unauthenticated GitHub allowance (60 requests an hour) and can be refused.
+        env:
+          IHUB_GITHUB_TOKEN: ${{ github.token }}
         run: bash tests/vm/stack_test.sh
