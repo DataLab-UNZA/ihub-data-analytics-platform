@@ -81,6 +81,7 @@ function AuthorName({ value, onChange, onPick, position }) {
 }
 
 const orcidRule = {
+  // eslint-disable-next-line security/detect-unsafe-regex -- fixed-length groups: linear time
   pattern: /^(https?:\/\/orcid\.org\/)?\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/i,
   message: 'An ORCID iD looks like 0000-0002-1825-0097',
 };

@@ -105,17 +105,28 @@ export function secondsLeft(jwt) {
 }
 
 /**
- * True when a form POST came from one of our own pages. Browsers send Origin on POST; a
- * different host means another site is submitting the form (cross-site request forgery).
+ * True when a write (form POST or BFF call) came from one of our own pages; anything else is
+ * refused as cross-site request forgery (CSRF). Three checks, each one sufficient to refuse:
+ *
+ * 1. Sec-Fetch-Site, which every current browser sends and a page cannot forge, must be
+ *    "same-origin" when present.
+ * 2. Origin, sent by browsers on every POST, must name this host.
+ * 3. With no Origin, Referer must name this host. A request with neither is refused: a
+ *    browser always sends one of them on a write from our pages (Referrer-Policy keeps
+ *    the origin), so only a tool or a stripped cross-site request lacks both.
  */
 export function sameOrigin(request) {
-  const origin = request.headers.get('origin');
-  if (!origin) {
-    return true; // same-origin navigations from older browsers; SameSite=Lax still applies
+  const site = request.headers.get('sec-fetch-site');
+  if (site !== null && site !== 'same-origin') {
+    return false;
+  }
+  const source = request.headers.get('origin') ?? request.headers.get('referer');
+  if (!source) {
+    return false;
   }
   const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
   try {
-    return new URL(origin).host === host;
+    return Boolean(host) && new URL(source).host === host;
   } catch {
     return false;
   }

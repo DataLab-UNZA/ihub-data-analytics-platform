@@ -155,6 +155,7 @@ The `GCP_*` and `IHUB_*` variables and secrets still in GitHub, and its `product
 - **Containers:** each has a ceiling on memory, CPU and processes, and its temporary folders cannot run programs (`compose.yaml`).
 - **API:** two worker processes. Beyond 64 requests at once, each worker answers 503 at once instead of queuing.
 - **The app's own limits** ([ADR-030](decisions/ADR-030-rate-limits-and-lockout-in-the-app.md)): sign-in, token refresh, exports and Explore queries are also limited inside the API, per address or per signed-in session. The counters are in PostgreSQL (schema `security`). An address that enters 10 wrong codes in a day is locked for at least 30 minutes; it is told by email, and Administration → Audit shows a `sign_in_locked` event. Refused calls are logged by the API as `security event rate_limited` (`dc logs api | grep "security event"`).
+- **Browser protections** (M4, ADR-028): every page carries a Content-Security-Policy with a fresh script nonce, refuses to be framed, and sends the other security headers; the web app sets them, so they hold on any host, and Nginx sends its own copy of the four it shares so none appears twice. Forms and BFF writes are refused with 403 unless the browser shows they came from this site. Design previews (`/`, `/foundations`, the overview state previews and "no matches") answer 404 unless `IHUB_SHOW_PREVIEWS=true`. Check: `curl -sI https://102-210-96-160.sslip.io/login | grep -i content-security-policy`.
 
 ## Everyday commands
 

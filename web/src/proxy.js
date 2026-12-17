@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
+import { showPreviews } from '@/lib/previews';
 import { proxyRedirect } from '@/lib/redirect';
+import { applySecurityHeaders, contentSecurityPolicy, makeNonce } from '@/lib/security-headers';
 import {
   ACCESS_COOKIE,
   DEFAULT_NEXT,
@@ -18,6 +20,7 @@ import {
  *    proxy refreshes both silently. The new cookies reach the page in the same request.
  * 3. Signed-in visitors skip /login and /verify-code.
  * 4. The developer screen index at "/" opens the overview in production.
+ * 5. Every response gets a fresh script nonce and the security headers (lib/security-headers).
  *
  * With IHUB_REQUIRE_SIGN_IN=false (production until ADR-009's store exists) pages stay
  * open and the sign-in screens send visitors to the overview.
@@ -29,11 +32,6 @@ const REFRESH_MARGIN_SECONDS = 30;
 
 function isSignInPage(pathname) {
   return SIGN_IN_PAGES.some((path) => pathname === path || pathname.startsWith(`${path}/`));
-}
-
-function showScreenIndex() {
-  const flag = process.env.IHUB_SHOW_PREVIEWS;
-  return flag === undefined ? process.env.NODE_ENV !== 'production' : flag === 'true';
 }
 
 async function refreshTokens(refreshToken) {
@@ -60,19 +58,29 @@ function toLogin(request) {
 }
 
 export async function proxy(request) {
+  const policy = contentSecurityPolicy(makeNonce());
+  // Next.js reads the nonce from this request header and adds it to its own script tags.
+  const headers = new Headers(request.headers);
+  headers.set('content-security-policy', policy);
+  const pass = () => NextResponse.next({ request: { headers } });
+  return applySecurityHeaders(await route(request, pass), policy);
+}
+
+/** Decide what happens to one request; `pass` lets it through to the page. */
+async function route(request, pass) {
   const { pathname } = request.nextUrl;
 
-  if (pathname === '/' && !showScreenIndex()) {
+  if (pathname === '/' && !showPreviews()) {
     return proxyRedirect(DEFAULT_NEXT, request);
   }
   if (PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
-    return NextResponse.next();
+    return pass();
   }
   if (!signInRequired()) {
     // A code may have been requested just before the setting changed or on a revision
     // that has not restarted yet. Let the code screen read its pending cookie; without
     // one it redirects safely through /login to the public overview.
-    return pathname === '/login' ? proxyRedirect(DEFAULT_NEXT, request) : NextResponse.next();
+    return pathname === '/login' ? proxyRedirect(DEFAULT_NEXT, request) : pass();
   }
 
   const access = request.cookies.get(ACCESS_COOKIE)?.value;
@@ -80,20 +88,20 @@ export async function proxy(request) {
   const accessValid = Boolean(access) && secondsLeft(access) > REFRESH_MARGIN_SECONDS;
 
   if (accessValid) {
-    return isSignInPage(pathname) ? proxyRedirect(DEFAULT_NEXT, request) : NextResponse.next();
+    return isSignInPage(pathname) ? proxyRedirect(DEFAULT_NEXT, request) : pass();
   }
   if (refresh) {
     const tokens = await refreshTokens(refresh);
     if (tokens) {
       const response = isSignInPage(pathname)
         ? proxyRedirect(DEFAULT_NEXT, request)
-        : NextResponse.next();
+        : pass();
       setTokens(response, request, tokens);
       return response;
     }
   }
   if (isSignInPage(pathname)) {
-    return NextResponse.next();
+    return pass();
   }
   const response = toLogin(request);
   if (access || refresh) {

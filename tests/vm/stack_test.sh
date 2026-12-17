@@ -21,6 +21,8 @@
 #      certificate; Nginx serves Let's Encrypt's challenge folder; with a certificate (a
 #      self-signed one here) Nginx switches to HTTPS with HSTS, TLS 1.2 and 1.3 only and
 #      HTTP/2, port 80 redirects except for the challenge folder, and a renewal reloads it;
+#      pages carry a fresh CSP nonce and each security header once, a cross-site POST gets
+#      403 and design previews answer 404 (M4);
 #  10. the private files (student extracts, staff roster) are exactly as they were before.
 set -euo pipefail
 
@@ -259,6 +261,20 @@ health=$(curl -fsS "${tls[@]}" "$secure_base/healthz") || fail "the app does not
 [[ $(jq -r .mart_available <<<"$health") == true ]] || fail "the app over HTTPS cannot read the mart: $health"
 headers=$(curl -fsS "${tls[@]}" -D - -o /dev/null "$secure_base/login")
 grep -qi '^strict-transport-security: max-age=63072000' <<<"$headers" || fail "HTTPS responses carry no HSTS header"
+grep -qi "^content-security-policy: default-src 'self'; script-src 'self' 'nonce-[A-Za-z0-9+/=]\{24\}' 'strict-dynamic'" \
+  <<<"$headers" || fail "pages carry no nonce-based Content-Security-Policy: $headers"
+for name in x-frame-options x-content-type-options referrer-policy permissions-policy; do
+  [[ $(grep -ci "^$name:" <<<"$headers") == 1 ]] || fail "$name is not sent exactly once: $headers"
+done
+grep -qi '^x-frame-options: DENY' <<<"$headers" || fail "pages may be framed"
+second=$(curl -fsS "${tls[@]}" -D - -o /dev/null "$secure_base/login" | grep -i '^content-security-policy:')
+[[ $second != $(grep -i '^content-security-policy:' <<<"$headers") ]] || fail "two pages got the same script nonce"
+forged=$(curl -s "${tls[@]}" -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://evil.example' \
+  -H 'Sec-Fetch-Site: cross-site' --data 'email=a@b.org' "$secure_base/auth/email")
+[[ $forged == 403 ]] || fail "a cross-site form POST got $forged, not 403"
+[[ $(curl -s "${tls[@]}" -o /dev/null -w '%{http_code}' "$secure_base/foundations") == 404 ]] ||
+  fail "a design preview is reachable in production"
+pass "pages carry a fresh CSP nonce and each security header once; cross-site POSTs and previews are refused"
 [[ $(curl -s "${tls[@]}" -o /dev/null -w '%{http_version}' --http2 "$secure_base/login") == 2 ]] || fail "HTTP/2 is off"
 pass "with a certificate the app answers over HTTPS, with HSTS and HTTP/2"
 

@@ -1,3 +1,5 @@
+import { notFound } from 'next/navigation';
+import { showPreviews } from '@/lib/previews';
 import OverviewError from '@/components/features/overview/OverviewError';
 
 export const metadata = {
@@ -7,5 +9,8 @@ export const metadata = {
 
 /** Design preview of the error state (the live one is error.js). */
 export default function ErrorPreviewPage() {
+  if (!showPreviews()) {
+    notFound(); // a design preview, hidden in production (lib/previews)
+  }
   return <OverviewError />;
 }

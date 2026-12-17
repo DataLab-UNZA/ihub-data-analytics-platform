@@ -2,6 +2,7 @@
 // A relative import, so the web tests (node --test) can load this module too.
 import { PUBLICATION_FIELDS, SOURCE_NAMES, fieldApplies, kindOf } from '../config/reporting.js';
 
+// eslint-disable-next-line security/detect-unsafe-regex -- anchored, bounded repeats: linear time
 const AMOUNT = /^(\d{1,12})(?:\.(\d{1,2}))?$/;
 
 /**
@@ -22,6 +23,7 @@ export function fromMinor(minor) {
 
 export function formatMoney(money) {
   const [whole, cents] = fromMinor(money.amount_minor).split('.');
+  // eslint-disable-next-line security/detect-unsafe-regex -- `whole` has at most 13 digits
   return `${money.currency} ${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`;
 }
 

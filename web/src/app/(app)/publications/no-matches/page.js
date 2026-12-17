@@ -1,3 +1,5 @@
+import { notFound } from 'next/navigation';
+import { showPreviews } from '@/lib/previews';
 import ActiveFilterChips from '@/components/features/publications/ActiveFilterChips';
 import ClearFiltersButton from '@/components/features/publications/ClearFiltersButton';
 import PageHeader from '@/components/layout/PageHeader';
@@ -10,6 +12,9 @@ export const metadata = {
 };
 
 export default function NoMatchesPage() {
+  if (!showPreviews()) {
+    notFound(); // a design preview, hidden in production (lib/previews)
+  }
   return (
     <>
       <PageHeader title="Publications" />
