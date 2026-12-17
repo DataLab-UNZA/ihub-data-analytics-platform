@@ -1,4 +1,4 @@
-"""The records authentication keeps: users, refresh tokens, email challenges, audit events.
+"""The records authentication keeps: users, tokens, challenges, second factors, events.
 
 All times are timezone-aware UTC. No record holds a token or code in clear text: refresh
 tokens and email codes are stored only as hashes.
@@ -52,11 +52,17 @@ class User:
 
 @dataclass(frozen=True)
 class Principal:
-    """The caller of an API request, as proven by a valid access token."""
+    """The caller of an API request, as proven by a valid access token.
+
+    ``session_id`` is the sign-in (refresh-token family) the token belongs to, and
+    ``second_factor`` says whether that sign-in passed the second step (ADR-031).
+    """
 
     user_id: str
     email: str
     role: Role
+    session_id: str | None = None
+    second_factor: bool = False
 
     @property
     def permissions(self) -> frozenset[Permission]:
@@ -78,6 +84,42 @@ class RefreshTokenRecord:
     expires_at: datetime
     revoked_at: datetime | None = None
     revoked_reason: str | None = None
+    second_factor: bool = False
+    """Whether this sign-in passed the second step (kept when the token is rotated)."""
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    """One active sign-in of a user, for the session list (ADR-031)."""
+
+    session_id: str
+    started_at: datetime
+    last_active_at: datetime
+    expires_at: datetime
+    second_factor: bool
+
+
+@dataclass(frozen=True)
+class SecondFactor:
+    """A user's authenticator app (TOTP, ADR-031) and recovery codes.
+
+    ``secret`` is encrypted; recovery codes are stored only as HMACs, and a used one is
+    removed. ``confirmed_at`` is None until the user proves the app works with a code.
+    """
+
+    user_id: str
+    secret: bytes = field(repr=False)
+    created_at: datetime
+    confirmed_at: datetime | None = None
+    last_counter: int = -1
+    """The last time step whose code was accepted; older or equal steps are refused."""
+    failures: int = 0
+    locked_until: datetime | None = None
+    recovery_hashes: tuple[str, ...] = field(default=(), repr=False)
+
+    @property
+    def confirmed(self) -> bool:
+        return self.confirmed_at is not None
 
 
 @dataclass(frozen=True)

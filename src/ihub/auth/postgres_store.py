@@ -17,6 +17,8 @@ from ihub.auth.models import (
     EmailChallenge,
     FailedCodes,
     RefreshTokenRecord,
+    SecondFactor,
+    SessionInfo,
     User,
     UserStatus,
 )
@@ -45,6 +47,8 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     revoked_at timestamptz,
     revoked_reason text
 );
+-- Added with the second sign-in step (ADR-031); older stores gain it here.
+ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS second_factor boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS refresh_tokens_family ON refresh_tokens (family_id);
 CREATE INDEX IF NOT EXISTS refresh_tokens_user ON refresh_tokens (user_id);
 CREATE TABLE IF NOT EXISTS email_challenges (
@@ -63,6 +67,16 @@ CREATE TABLE IF NOT EXISTS avatars (
     content_type text NOT NULL,
     data bytea NOT NULL,
     updated_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS second_factors (
+    user_id text PRIMARY KEY,
+    secret bytea NOT NULL,
+    created_at timestamptz NOT NULL,
+    confirmed_at timestamptz,
+    last_counter bigint NOT NULL,
+    failures integer NOT NULL,
+    locked_until timestamptz,
+    recovery_hashes text NOT NULL
 );
 CREATE TABLE IF NOT EXISTS auth_events (
     event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -163,8 +177,8 @@ class PostgresRefreshTokenRepository(_Repository):
     def add(self, record: RefreshTokenRecord) -> None:
         self._run(
             "INSERT INTO refresh_tokens (token_hash, user_id, family_id, family_started_at, "
-            "issued_at, expires_at, revoked_at, revoked_reason) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            "issued_at, expires_at, revoked_at, revoked_reason, second_factor) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 record.token_hash,
                 record.user_id,
@@ -174,6 +188,7 @@ class PostgresRefreshTokenRepository(_Repository):
                 record.expires_at,
                 record.revoked_at,
                 record.revoked_reason,
+                record.second_factor,
             ),
         )
 
@@ -190,7 +205,28 @@ class PostgresRefreshTokenRepository(_Repository):
             expires_at=row["expires_at"],
             revoked_at=row["revoked_at"],
             revoked_reason=row["revoked_reason"],
+            second_factor=row["second_factor"],
         )
+
+    def active_sessions(self, user_id: str, now: datetime) -> list[SessionInfo]:
+        rows = self._all(
+            "SELECT family_id, MIN(family_started_at) AS started_at, "
+            "MAX(issued_at) AS last_active_at, MAX(expires_at) AS expires_at, "
+            "bool_or(second_factor) AS second_factor FROM refresh_tokens "
+            "WHERE user_id = %s AND revoked_at IS NULL AND expires_at > %s "
+            "GROUP BY family_id ORDER BY last_active_at DESC",
+            (user_id, now),
+        )
+        return [
+            SessionInfo(
+                session_id=row["family_id"],
+                started_at=row["started_at"],
+                last_active_at=row["last_active_at"],
+                expires_at=row["expires_at"],
+                second_factor=row["second_factor"],
+            )
+            for row in rows
+        ]
 
     def _revoke_where(self, column: str, value: str, at: datetime, reason: str) -> None:
         # ``column`` is one of three fixed names below, never user input.
@@ -322,6 +358,49 @@ class PostgresAvatarRepository(_Repository):
         self._run("DELETE FROM avatars WHERE user_id = %s", (user_id,))
 
 
+class PostgresSecondFactorRepository(_Repository):
+    """Authenticator apps and recovery codes in the ``second_factors`` table."""
+
+    def get(self, user_id: str) -> SecondFactor | None:
+        row = self._one("SELECT * FROM second_factors WHERE user_id = %s", (user_id,))
+        if row is None:
+            return None
+        return SecondFactor(
+            user_id=row["user_id"],
+            secret=bytes(row["secret"]),
+            created_at=row["created_at"],
+            confirmed_at=row["confirmed_at"],
+            last_counter=row["last_counter"],
+            failures=row["failures"],
+            locked_until=row["locked_until"],
+            recovery_hashes=tuple(filter(None, row["recovery_hashes"].split(","))),
+        )
+
+    def put(self, factor: SecondFactor) -> None:
+        self._run(
+            "INSERT INTO second_factors (user_id, secret, created_at, confirmed_at, "
+            "last_counter, failures, locked_until, recovery_hashes) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET "
+            "secret = excluded.secret, created_at = excluded.created_at, "
+            "confirmed_at = excluded.confirmed_at, last_counter = excluded.last_counter, "
+            "failures = excluded.failures, locked_until = excluded.locked_until, "
+            "recovery_hashes = excluded.recovery_hashes",
+            (
+                factor.user_id,
+                factor.secret,
+                factor.created_at,
+                factor.confirmed_at,
+                factor.last_counter,
+                factor.failures,
+                factor.locked_until,
+                ",".join(factor.recovery_hashes),
+            ),
+        )
+
+    def delete(self, user_id: str) -> None:
+        self._run("DELETE FROM second_factors WHERE user_id = %s", (user_id,))
+
+
 class PostgresAuthStore:
     """All authentication repositories in one PostgreSQL schema (``auth`` by default)."""
 
@@ -333,6 +412,7 @@ class PostgresAuthStore:
         self._email_challenges = PostgresEmailChallengeRepository(pool, schema)
         self._audit = PostgresAuditLog(pool, schema)
         self._avatars = PostgresAvatarRepository(pool, schema)
+        self._second_factors = PostgresSecondFactorRepository(pool, schema)
 
     @property
     def users(self) -> PostgresUserRepository:
@@ -353,3 +433,7 @@ class PostgresAuthStore:
     @property
     def avatars(self) -> PostgresAvatarRepository:
         return self._avatars
+
+    @property
+    def second_factors(self) -> PostgresSecondFactorRepository:
+        return self._second_factors

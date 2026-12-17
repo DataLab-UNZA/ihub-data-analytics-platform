@@ -15,6 +15,8 @@ from ihub.auth.models import (
     EmailChallenge,
     FailedCodes,
     RefreshTokenRecord,
+    SecondFactor,
+    SessionInfo,
     User,
 )
 
@@ -45,6 +47,22 @@ class RefreshTokenRepository(Protocol):
     def revoke_family(self, family_id: str, at: datetime, reason: str) -> None: ...
 
     def revoke_user(self, user_id: str, at: datetime, reason: str) -> None: ...
+
+    def active_sessions(self, user_id: str, now: datetime) -> list[SessionInfo]:
+        """The user's sign-ins with an unrevoked, unexpired token, most recent first."""
+        ...
+
+
+class SecondFactorRepository(Protocol):
+    """Each user's authenticator app and recovery codes (ADR-031), one per user."""
+
+    def get(self, user_id: str) -> SecondFactor | None: ...
+
+    def put(self, factor: SecondFactor) -> None:
+        """Insert or replace the user's record."""
+        ...
+
+    def delete(self, user_id: str) -> None: ...
 
 
 class EmailChallengeRepository(Protocol):
@@ -98,3 +116,6 @@ class AuthStore(Protocol):
 
     @property
     def avatars(self) -> AvatarRepository: ...
+
+    @property
+    def second_factors(self) -> SecondFactorRepository: ...

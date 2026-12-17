@@ -19,6 +19,8 @@ from ihub.auth.models import (
     EmailChallenge,
     FailedCodes,
     RefreshTokenRecord,
+    SecondFactor,
+    SessionInfo,
     User,
     UserStatus,
 )
@@ -64,6 +66,16 @@ CREATE TABLE IF NOT EXISTS avatars (
     data BLOB NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS second_factors (
+    user_id TEXT PRIMARY KEY,
+    secret BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    confirmed_at TEXT,
+    last_counter INTEGER NOT NULL,
+    failures INTEGER NOT NULL,
+    locked_until TEXT,
+    recovery_hashes TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS auth_events (
     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -103,6 +115,14 @@ class _Database:
             for column in ("phone", "avatar_updated_at"):
                 if column not in columns:
                     con.execute(f"ALTER TABLE users ADD COLUMN {column} TEXT")
+            # ... and refresh tokens created before the second sign-in step (ADR-031).
+            token_columns = {
+                row["name"] for row in con.execute("PRAGMA table_info(refresh_tokens)")
+            }
+            if "second_factor" not in token_columns:
+                con.execute(
+                    "ALTER TABLE refresh_tokens ADD COLUMN second_factor INTEGER NOT NULL DEFAULT 0"
+                )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -197,7 +217,9 @@ class SqliteRefreshTokenRepository:
     def add(self, record: RefreshTokenRecord) -> None:
         with self._db.connect() as con:
             con.execute(
-                "INSERT INTO refresh_tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO refresh_tokens (token_hash, user_id, family_id, family_started_at, "
+                "issued_at, expires_at, revoked_at, revoked_reason, second_factor) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record.token_hash,
                     record.user_id,
@@ -207,6 +229,7 @@ class SqliteRefreshTokenRepository:
                     _ts(record.expires_at),
                     _ts(record.revoked_at),
                     record.revoked_reason,
+                    int(record.second_factor),
                 ),
             )
 
@@ -226,7 +249,29 @@ class SqliteRefreshTokenRepository:
             expires_at=_required_dt(row["expires_at"]),
             revoked_at=_dt(row["revoked_at"]),
             revoked_reason=row["revoked_reason"],
+            second_factor=bool(row["second_factor"]),
         )
+
+    def active_sessions(self, user_id: str, now: datetime) -> list[SessionInfo]:
+        with self._db.connect() as con:
+            rows = con.execute(
+                "SELECT family_id, MIN(family_started_at) AS started_at, "
+                "MAX(issued_at) AS last_active_at, MAX(expires_at) AS expires_at, "
+                "MAX(second_factor) AS second_factor FROM refresh_tokens "
+                "WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? "
+                "GROUP BY family_id ORDER BY last_active_at DESC",
+                (user_id, _ts(now)),
+            ).fetchall()
+        return [
+            SessionInfo(
+                session_id=row["family_id"],
+                started_at=_required_dt(row["started_at"]),
+                last_active_at=_required_dt(row["last_active_at"]),
+                expires_at=_required_dt(row["expires_at"]),
+                second_factor=bool(row["second_factor"]),
+            )
+            for row in rows
+        ]
 
     def _revoke_where(self, clause: str, value: str, at: datetime, reason: str) -> None:
         with self._db.connect() as con:
@@ -374,6 +419,51 @@ class SqliteAvatarRepository:
             con.execute("DELETE FROM avatars WHERE user_id = ?", (user_id,))
 
 
+class SqliteSecondFactorRepository:
+    """Authenticator apps and recovery codes in the ``second_factors`` table."""
+
+    def __init__(self, db: _Database) -> None:
+        self._db = db
+
+    def get(self, user_id: str) -> SecondFactor | None:
+        with self._db.connect() as con:
+            row = con.execute(
+                "SELECT * FROM second_factors WHERE user_id = ?", (user_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return SecondFactor(
+            user_id=row["user_id"],
+            secret=bytes(row["secret"]),
+            created_at=_required_dt(row["created_at"]),
+            confirmed_at=_dt(row["confirmed_at"]),
+            last_counter=row["last_counter"],
+            failures=row["failures"],
+            locked_until=_dt(row["locked_until"]),
+            recovery_hashes=tuple(filter(None, row["recovery_hashes"].split(","))),
+        )
+
+    def put(self, factor: SecondFactor) -> None:
+        with self._db.connect() as con:
+            con.execute(
+                "INSERT OR REPLACE INTO second_factors VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    factor.user_id,
+                    factor.secret,
+                    _ts(factor.created_at),
+                    _ts(factor.confirmed_at),
+                    factor.last_counter,
+                    factor.failures,
+                    _ts(factor.locked_until),
+                    ",".join(factor.recovery_hashes),
+                ),
+            )
+
+    def delete(self, user_id: str) -> None:
+        with self._db.connect() as con:
+            con.execute("DELETE FROM second_factors WHERE user_id = ?", (user_id,))
+
+
 class SqliteAuthStore:
     """All authentication repositories over one SQLite file."""
 
@@ -384,6 +474,7 @@ class SqliteAuthStore:
         self._email_challenges = SqliteEmailChallengeRepository(db)
         self._audit = SqliteAuditLog(db)
         self._avatars = SqliteAvatarRepository(db)
+        self._second_factors = SqliteSecondFactorRepository(db)
 
     @property
     def users(self) -> SqliteUserRepository:
@@ -404,3 +495,7 @@ class SqliteAuthStore:
     @property
     def avatars(self) -> SqliteAvatarRepository:
         return self._avatars
+
+    @property
+    def second_factors(self) -> SqliteSecondFactorRepository:
+        return self._second_factors

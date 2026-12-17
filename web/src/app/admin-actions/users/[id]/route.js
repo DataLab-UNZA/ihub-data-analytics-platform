@@ -1,9 +1,25 @@
 import { NextResponse } from 'next/server';
-import { apiPatch } from '@/lib/api';
+import { apiPatch, apiSend } from '@/lib/api';
 import { forbiddenOrigin, sameOrigin, setFlash } from '@/lib/session';
 
 const ROLES = new Set(['member', 'analyst', 'librarian', 'unit-head', 'executive', 'admin']);
 const STATUSES = new Set(['active', 'deactivated']);
+
+/** Remove a user's authenticator app (lost phone); the API signs them out everywhere (ADR-031). */
+async function resetSecondFactor(request, id) {
+  const result = await apiSend('POST', `/api/admin/users/${encodeURIComponent(id)}/second-factor/reset`);
+  if (result.status === 401) {
+    return NextResponse.redirect(new URL('/login', request.url), 303);
+  }
+  const response = NextResponse.redirect(new URL('/admin/users', request.url), 303);
+  setFlash(
+    response,
+    request,
+    result.ok ? `Two-step sign-in reset for ${result.data.email}; they set it up again at their next sign-in.` : (result.data?.detail ?? 'Not reset.'),
+    result.ok ? 'info' : 'error',
+  );
+  return response;
+}
 
 /**
  * Users & roles form POST: change one user's role or status through the API, which checks
@@ -15,6 +31,9 @@ export async function POST(request, { params }) {
   }
   const { id } = await params;
   const form = await request.formData();
+  if (form.get('action') === 'reset_second_factor') {
+    return resetSecondFactor(request, id);
+  }
   const body = {};
   const role = String(form.get('role') ?? '');
   const status = String(form.get('status') ?? '');

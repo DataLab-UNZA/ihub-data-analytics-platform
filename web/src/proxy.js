@@ -25,7 +25,7 @@ import {
  * With IHUB_REQUIRE_SIGN_IN=false (production until ADR-009's store exists) pages stay
  * open and the sign-in screens send visitors to the overview.
  */
-const SIGN_IN_PAGES = ['/login', '/verify-code'];
+const SIGN_IN_PAGES = ['/login', '/verify-code', '/verify-app-code'];
 const PUBLIC_PREFIXES = ['/auth/', '/healthz', '/foundations'];
 const API_URL = (process.env.IHUB_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
 const REFRESH_MARGIN_SECONDS = 30;

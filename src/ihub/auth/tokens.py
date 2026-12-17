@@ -5,6 +5,10 @@
   Presenting a rotated token after the grace period revokes the whole family (theft signal).
 - OAuth flow: the state, nonce and PKCE verifier of a Google sign-in, signed so the
   front end can hold them in a cookie without being able to change them.
+- Second step (ADR-031): after the first step, a user with an authenticator app gets a
+  short signed ticket instead of tokens; the app code turns it into tokens. Access tokens
+  say which sign-in (``sid``) they belong to and whether it passed the second step
+  (``amr`` contains ``otp``); the refresh-token family remembers it across rotations.
 
 Expiry is checked against the injected clock, so tests control time.
 """
@@ -20,6 +24,7 @@ from datetime import datetime
 from typing import Any
 
 import jwt
+from jwt.types import Options
 
 from ihub.auth.config import AuthConfig, Clock
 from ihub.auth.errors import InvalidRequestError, InvalidTokenError
@@ -30,13 +35,24 @@ from ihub.auth.store import RefreshTokenRepository
 ISSUER = "ihub-api"
 ACCESS_AUDIENCE = "ihub-web"
 FLOW_AUDIENCE = "ihub-oauth-flow"
+STEP_AUDIENCE = "ihub-second-step"
+OTP = "otp"
 _ALGORITHM = "HS256"
 _DECODE_OPTIONS = {"verify_exp": False, "verify_iat": False, "verify_nbf": False}
+_STEP_OPTIONS: Options = {
+    "verify_exp": False,
+    "verify_iat": False,
+    "verify_nbf": False,
+    "require": ["exp", "sub"],
+}
 
 ROTATED = "rotated"
 SIGNED_OUT = "signed_out"
 REUSE_DETECTED = "reuse_detected"
 USER_DEACTIVATED = "user_deactivated"
+ROLE_CHANGED = "role_changed"
+REVOKED_BY_USER = "revoked_by_user"
+SECOND_FACTOR_CHANGED = "second_factor_changed"
 
 
 class RefreshTokenReuseError(InvalidTokenError):
@@ -53,6 +69,16 @@ class IssuedRefreshToken:
 
     token: str
     expires_at: datetime
+    record: RefreshTokenRecord
+
+
+@dataclass(frozen=True)
+class StepTicket:
+    """A first sign-in step that passed: who, where to go next, and how (ADR-031)."""
+
+    user_id: str
+    next_path: str
+    method: str
 
 
 def hash_refresh_token(token: str) -> str:
@@ -78,6 +104,7 @@ class TokenService:
         self._clock = clock
         self._access_key = config.key("access-token")
         self._flow_key = config.key("oauth-flow")
+        self._step_key = config.key("second-step")
 
     # Access tokens ---------------------------------------------------------------------
 
@@ -85,7 +112,8 @@ class TokenService:
     def access_ttl_seconds(self) -> int:
         return int(self._config.access_ttl.total_seconds())
 
-    def access_token(self, user: User) -> str:
+    def access_token(self, user: User, session: RefreshTokenRecord | None = None) -> str:
+        """An access token for ``user`` in the sign-in ``session`` (refresh-token family)."""
         now = self._clock()
         claims = {
             "iss": ISSUER,
@@ -98,6 +126,9 @@ class TokenService:
             "exp": int((now + self._config.access_ttl).timestamp()),
             "jti": uuid.uuid4().hex,
         }
+        if session is not None:
+            claims["sid"] = session.family_id
+            claims["amr"] = [OTP] if session.second_factor else []
         return jwt.encode(claims, self._access_key, algorithm=_ALGORITHM)
 
     def verify_access_token(self, token: str) -> Principal:
@@ -116,14 +147,27 @@ class TokenService:
             raise InvalidTokenError() from exc
         if claims.get("typ") != "access" or claims["exp"] <= self._clock().timestamp():
             raise InvalidTokenError()
-        return Principal(user_id=str(claims["sub"]), email=str(claims["email"]), role=role)
+        session_id = claims.get("sid")
+        return Principal(
+            user_id=str(claims["sub"]),
+            email=str(claims["email"]),
+            role=role,
+            session_id=str(session_id) if session_id else None,
+            second_factor=OTP in (claims.get("amr") or []),
+        )
 
     # Refresh tokens --------------------------------------------------------------------
 
-    def start_session(self, user_id: str) -> IssuedRefreshToken:
+    def start_session(self, user_id: str, *, second_factor: bool = False) -> IssuedRefreshToken:
         """The first refresh token of a new sign-in (a new family)."""
         now = self._clock()
-        return self._issue(user_id, family_id=uuid.uuid4().hex, family_started_at=now, now=now)
+        return self._issue(
+            user_id,
+            family_id=uuid.uuid4().hex,
+            family_started_at=now,
+            now=now,
+            second_factor=second_factor,
+        )
 
     def check_refresh(self, token: str) -> RefreshTokenRecord:
         """The record behind a refresh token that may be rotated; InvalidTokenError otherwise.
@@ -160,6 +204,7 @@ class TokenService:
             family_id=record.family_id,
             family_started_at=record.family_started_at,
             now=now,
+            second_factor=record.second_factor,
         )
 
     def end_session(self, token: str) -> RefreshTokenRecord | None:
@@ -178,22 +223,67 @@ class TokenService:
     def _session_end(self, family_started_at: datetime) -> datetime:
         return family_started_at + self._config.session_max_age
 
-    def _issue(
-        self, user_id: str, *, family_id: str, family_started_at: datetime, now: datetime
+    def _issue(  # noqa: PLR0913 - one record's fields, all keyword-only
+        self,
+        user_id: str,
+        *,
+        family_id: str,
+        family_started_at: datetime,
+        now: datetime,
+        second_factor: bool,
     ) -> IssuedRefreshToken:
         token = secrets.token_urlsafe(32)
         expires_at = min(now + self._config.refresh_ttl, self._session_end(family_started_at))
-        self._refresh_tokens.add(
-            RefreshTokenRecord(
-                token_hash=hash_refresh_token(token),
-                user_id=user_id,
-                family_id=family_id,
-                family_started_at=family_started_at,
-                issued_at=now,
-                expires_at=expires_at,
-            )
+        record = RefreshTokenRecord(
+            token_hash=hash_refresh_token(token),
+            user_id=user_id,
+            family_id=family_id,
+            family_started_at=family_started_at,
+            issued_at=now,
+            expires_at=expires_at,
+            second_factor=second_factor,
         )
-        return IssuedRefreshToken(token=token, expires_at=expires_at)
+        self._refresh_tokens.add(record)
+        return IssuedRefreshToken(token=token, expires_at=expires_at, record=record)
+
+    # Second step (ADR-031) -------------------------------------------------------------
+
+    @property
+    def step_ttl_seconds(self) -> int:
+        return int(self._config.second_factor_step_ttl.total_seconds())
+
+    def sign_step(self, user_id: str, next_path: str, method: str) -> str:
+        """A ticket proving the first step passed; only the app code turns it into tokens."""
+        now = self._clock()
+        claims = {
+            "iss": ISSUER,
+            "aud": STEP_AUDIENCE,
+            "sub": user_id,
+            "next": next_path,
+            "amr": [method],
+            "iat": int(now.timestamp()),
+            "exp": int((now + self._config.second_factor_step_ttl).timestamp()),
+        }
+        return jwt.encode(claims, self._step_key, algorithm=_ALGORITHM)
+
+    def read_step(self, ticket: str) -> StepTicket:
+        """What a valid ticket says; InvalidRequestError otherwise."""
+        message = "This sign-in attempt has expired. Sign in again."
+        try:
+            claims = jwt.decode(
+                ticket,
+                self._step_key,
+                algorithms=[_ALGORITHM],
+                audience=STEP_AUDIENCE,
+                issuer=ISSUER,
+                options=_STEP_OPTIONS,
+            )
+        except jwt.PyJWTError as exc:
+            raise InvalidRequestError(message, reason="invalid_step") from exc
+        if claims["exp"] <= self._clock().timestamp():
+            raise InvalidRequestError(message, reason="expired_step")
+        methods = claims.get("amr") or ["unknown"]
+        return StepTicket(str(claims["sub"]), str(claims.get("next") or ""), str(methods[0]))
 
     # OAuth flow state ------------------------------------------------------------------
 

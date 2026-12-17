@@ -52,6 +52,21 @@ function StatusForm({ user, self }) {
   );
 }
 
+/** Removes a user's authenticator app, for a lost phone (ADR-031). */
+function ResetTwoStepForm({ user, self }) {
+  if (self) {
+    return '—';
+  }
+  return (
+    <form className="inline-form" action={`/admin-actions/users/${user.id}`} method="post">
+      <input type="hidden" name="action" value="reset_second_factor" />
+      <button className="btn btn--secondary btn--compact" type="submit" aria-label={`Reset two-step sign-in for ${user.email}`}>
+        Reset
+      </button>
+    </form>
+  );
+}
+
 /** Users & roles: real accounts from the API when sign-in is on (ADR-010). */
 export default async function UsersPage() {
   if (!signInRequired()) {
@@ -68,6 +83,7 @@ export default async function UsersPage() {
     { key: 'email', header: 'User', rowHeader: true, render: (u) => (u.name ? `${u.name} · ${u.email}` : u.email) },
     { key: 'role', header: 'Role', render: (u) => <RoleForm user={u} self={u.id === me?.id} /> },
     { key: 'status', header: 'Status', render: (u) => <StatusForm user={u} self={u.id === me?.id} /> },
+    { key: 'two-step', header: 'Two-step', render: (u) => <ResetTwoStepForm user={u} self={u.id === me?.id} /> },
     {
       key: 'last',
       header: 'Last sign-in',

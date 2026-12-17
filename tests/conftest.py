@@ -38,6 +38,8 @@ def _isolate_auth_and_mail_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: P
             monkeypatch.delenv(name)
     # Rate-limit counters go to a file of the test's own, so tests never share counts.
     monkeypatch.setenv("IHUB_SECURITY_DB_PATH", str(tmp_path / "security.sqlite"))
+    # Two-step sign-in (ADR-031) is tested on its own; elsewhere one sign-in is enough.
+    monkeypatch.setenv("IHUB_REQUIRE_SECOND_FACTOR", "false")
 
 
 def build_mart_db(db: Path) -> Path:

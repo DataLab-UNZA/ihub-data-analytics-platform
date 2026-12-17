@@ -107,7 +107,10 @@ def test_a_demoted_admin_token_stops_working_for_administration(
     staff = sign_in(client, h, STAFF)
     staff_path = f"/api/admin/users/{staff['user']['id']}"
     client.patch(staff_path, headers=bearer(admin), json={"role": "admin"})
-    staff = client.post("/api/auth/refresh", json={"refresh_token": staff["refresh_token"]}).json()
+    # A role change signs the user out everywhere (ADR-031); the new role needs a new sign-in.
+    refreshed = client.post("/api/auth/refresh", json={"refresh_token": staff["refresh_token"]})
+    assert refreshed.status_code == 401
+    staff = sign_in(client, h, STAFF)
     assert staff["user"]["role"] == "admin"
     assert client.get("/api/admin/users", headers=bearer(staff)).status_code == 200
 
@@ -216,8 +219,8 @@ def test_require_admits_only_roles_with_the_permission(h: Harness, insights_db: 
     client.patch(
         f"/api/admin/users/{member['user']['id']}", headers=bearer(admin), json={"role": "analyst"}
     )
-    analyst = client.post("/api/auth/refresh", json={"refresh_token": member["refresh_token"]})
-    response = client.get("/api/test/export", headers=bearer(analyst.json()))
+    analyst = sign_in(client, h, STAFF)  # a role change signs the user out (ADR-031)
+    response = client.get("/api/test/export", headers=bearer(analyst))
     assert response.status_code == 200
     assert response.json() == {"role": "analyst"}
 

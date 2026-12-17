@@ -5,7 +5,7 @@ import Avatar from '@/components/ui/Avatar';
 import Card, { CardHeader } from '@/components/ui/Card';
 import { Field, Input } from '@/components/ui/Form';
 import { roleLabel } from '@/config/roles';
-import { currentUser } from '@/lib/api';
+import { apiTry, currentUser } from '@/lib/api';
 import { EMAIL_CHANGE_COOKIE, FLASH_COOKIE, readFlash } from '@/lib/session';
 
 export const metadata = {
@@ -14,11 +14,92 @@ export const metadata = {
 };
 
 const DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+const WHEN = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+
+/** Two-step sign-in (ADR-031): set it up, see recovery codes left, or remove it. */
+function TwoStepCard({ status }) {
+  if (!status) return null;
+  return (
+    <Card id="two-step" aria-labelledby="two-step-title">
+      <CardHeader
+        id="two-step-title"
+        title="Two-step sign-in"
+        subtitle="After your email code or Google, a code from an authenticator app on your phone."
+      />
+      {status.enrolled ? (
+        <>
+          <p className="notice mb-16" role="status">
+            On. {status.recovery_codes_left} recovery {status.recovery_codes_left === 1 ? 'code' : 'codes'} left.
+          </p>
+          <form className="stack stack--md" action="/account-actions/two-step/remove" method="post">
+            <p>To turn it off, enter a current code from the app. Every session is then signed out.</p>
+            <OtpInput />
+            <button className="btn btn--secondary" type="submit">
+              Turn off two-step sign-in
+            </button>
+          </form>
+        </>
+      ) : (
+        <>
+          {status.required_for_role && (
+            <p className="notice notice--error mb-16" role="alert">
+              Your role needs two-step sign-in for users, student records, named staff and reporting oversight.
+            </p>
+          )}
+          <a className="btn" href="/account/two-step">
+            Set up two-step sign-in
+          </a>
+        </>
+      )}
+    </Card>
+  );
+}
+
+/** Where you are signed in (ADR-031), with a way to end any other session. */
+function SessionsCard({ sessions }) {
+  if (!sessions) return null;
+  const others = sessions.filter((session) => !session.current).length;
+  return (
+    <Card id="sessions" aria-labelledby="sessions-title">
+      <CardHeader id="sessions-title" title="Signed-in sessions" subtitle="Each browser you signed in from. Times are UTC." />
+      <ul className="stack stack--sm">
+        {sessions.map((session) => (
+          <li key={session.id} className="inline-form">
+            <span>
+              {session.current ? <strong>This browser</strong> : 'Another browser'} · signed in {WHEN.format(new Date(session.started_at))} · last
+              active {WHEN.format(new Date(session.last_active_at))}
+              {session.second_factor ? ' · two-step' : ''}
+            </span>
+            {!session.current && (
+              <form action="/account-actions/sessions" method="post">
+                <input type="hidden" name="session" value={session.id} />
+                <button className="btn btn--secondary btn--compact" type="submit">
+                  Sign out
+                </button>
+              </form>
+            )}
+          </li>
+        ))}
+      </ul>
+      {others > 0 && (
+        <form className="mt-12" action="/account-actions/sessions" method="post">
+          <input type="hidden" name="session" value="others" />
+          <button className="btn btn--secondary" type="submit">
+            Sign out every other session
+          </button>
+        </form>
+      )}
+    </Card>
+  );
+}
 
 /** Your own account (ADR-010): photo, details, a confirmed email change, and your access. */
 export default async function AccountPage() {
   const store = await cookies();
   const [user, flash] = [await currentUser(), readFlash(store.get(FLASH_COOKIE)?.value)];
+  const [twoStep, sessions] = user
+    ? await Promise.all([apiTry('/api/auth/me/second-factor'), apiTry('/api/auth/me/sessions')])
+    : [null, null];
   const pendingEmail = store.get(EMAIL_CHANGE_COOKIE)?.value;
 
   if (!user) {
@@ -121,6 +202,9 @@ export default async function AccountPage() {
               </form>
             )}
           </Card>
+
+          <TwoStepCard status={twoStep} />
+          <SessionsCard sessions={sessions} />
         </div>
 
         <Card as="aside" aria-labelledby="access-title">

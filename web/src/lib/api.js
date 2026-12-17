@@ -11,6 +11,10 @@ import { redirect } from 'next/navigation';
 import { forwardedFor } from '@/lib/forwarded';
 import { ACCESS_COOKIE } from '@/lib/session';
 
+/** The API's 403 for a role that has not set up two-step sign-in (ADR-031). */
+export const REASON_HEADER = 'x-ihub-reason';
+export const SECOND_FACTOR_REQUIRED = 'second_factor_required';
+
 const API_URL = (process.env.IHUB_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
 
 export class ApiError extends Error {
@@ -75,6 +79,9 @@ export async function apiGet(path, params) {
   }
   if (response.status === 401) {
     redirect('/login');
+  }
+  if (response.status === 403 && response.headers.get(REASON_HEADER) === SECOND_FACTOR_REQUIRED) {
+    redirect('/account/two-step'); // the role needs two-step sign-in first (ADR-031)
   }
   if (!response.ok) {
     throw await errorFrom(response);

@@ -1,6 +1,6 @@
 import { localRedirect } from '@/lib/redirect';
 import { apiPost } from '@/lib/api';
-import { PENDING_COOKIE, readPending, setFlash, setTokens, forbiddenOrigin, sameOrigin } from '@/lib/session';
+import { PENDING_COOKIE, readPending, setFlash, signInResponse, forbiddenOrigin, sameOrigin } from '@/lib/session';
 
 /** Email sign-in, step 2 (form POST from /verify-code): check the code and sign in. */
 export async function POST(request) {
@@ -24,8 +24,8 @@ export async function POST(request) {
     setFlash(response, request, result.data?.detail ?? 'That code did not work.');
     return response;
   }
-  const response = localRedirect(pending.next);
+  // The pending email's return path wins over the API's default.
+  const response = signInResponse(request, { ...result.data, next: pending.next }, localRedirect);
   response.cookies.delete(PENDING_COOKIE);
-  setTokens(response, request, result.data);
   return response;
 }
