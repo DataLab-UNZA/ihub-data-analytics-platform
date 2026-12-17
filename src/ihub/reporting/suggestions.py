@@ -76,7 +76,8 @@ def plain(text: str) -> str:
 
 def mart_author_finder(database_path: Callable[[], Path]) -> AuthorFinder:
     """Authors in the research mart. Nothing is suggested, rather than an error shown, when the
-    research data is not there: a name can always be typed."""
+    research data is not there: a name can always be typed.
+    """
 
     def find(text: str) -> list[AuthorSuggestion]:
         wanted = plain(text)

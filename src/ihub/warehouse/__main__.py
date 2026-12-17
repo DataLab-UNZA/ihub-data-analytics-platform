@@ -26,10 +26,10 @@ def main() -> int:
         with httpx.Client(headers=headers, timeout=httpx.Timeout(30, read=120)) as client:
             refresh(settings.ihub_duckdb_path, database_url(settings), client)
     except RefreshError as exc:
-        logging.error("%s", exc)
+        logging.exception("%s", exc)
         return 1
     except (httpx.HTTPError, psycopg.Error, OSError) as exc:
-        logging.error("data refresh failed: %s", exc)
+        logging.exception("data refresh failed: %s", exc)
         return 2
     return 0
 

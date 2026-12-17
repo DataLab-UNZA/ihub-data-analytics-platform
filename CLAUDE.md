@@ -47,7 +47,7 @@ sources -> connectors (Python) -> raw -> staging -> intermediate -> marts -> Fas
 ## Conventions
 
 - Python 3.12, managed with **uv**. Add dependencies with `uv add <pkg>` (or `uv add --group dev <pkg>`). Never hand-edit `uv.lock`.
-- **ruff** handles both linting and formatting. Code must pass `uv run ruff check .`, `uv run ruff format --check .` and `uv run pytest` before a PR.
+- **ruff** handles both linting and formatting. Code must pass `uv run ruff check .`, `uv run ruff format --check .`, `uv run basedpyright` and `uv run pytest` before a PR. The lint and type baselines (in `pyproject.toml` and `.basedpyright/baseline.json`) may only shrink: never add to them. Security rules and the hardening work: `SECURITY.md`, ADR-028 and `docs/hardening/PLAN.md`.
 - Type hints on all public functions. Docstrings on modules and public classes.
 - British English in docs, UI text and comments.
 - dbt model names: `stg_<source>__<entity>`, `int_<entity>__<purpose>`, `fact_<name>`, `dim_<name>`, `bridge_<a>_<b>`.

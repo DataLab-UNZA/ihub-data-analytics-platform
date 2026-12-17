@@ -1,5 +1,6 @@
 """The FastAPI application: error handling, the research routes in :mod:`ihub.api.routes`,
-and the authentication and administration routes in :mod:`ihub.auth.api` (ADR-010)."""
+and the authentication and administration routes in :mod:`ihub.auth.api` (ADR-010).
+"""
 
 from __future__ import annotations
 

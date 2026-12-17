@@ -208,7 +208,8 @@ def build_reporting_router() -> APIRouter:
         request: Request, principal: Reader, service: Reporting
     ) -> dict[str, Any]:
         """Details read from a publication's PDF, sent as the raw request body, for staff to
-        review before applying (ADR-027). The file is read in memory and never kept."""
+        review before applying (ADR-027). The file is read in memory and never kept.
+        """
         too_large = InvalidRequestError("The PDF must be 20 MB or smaller.", reason="too_large")
         if int(request.headers.get("content-length") or 0) > MAX_PDF_BYTES:
             raise too_large
@@ -235,7 +236,8 @@ def build_reporting_router() -> APIRouter:
         editing: Annotated[str | None, Query(max_length=100)] = None,
     ) -> dict[str, Any]:
         """Publications in the harvested research data that may be the one being entered, and
-        records of this quarter that may already report it (ADR-026). Nothing is fetched."""
+        records of this quarter that may already report it (ADR-026). Nothing is fetched.
+        """
         query = MatchQuery(
             doi=normalise_doi(doi),
             title=title,

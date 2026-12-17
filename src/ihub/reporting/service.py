@@ -494,7 +494,8 @@ class ReportingService:
 
     def _departments_to_view(self, principal: Principal) -> list[Unit]:
         """The departments whose figures the person may see: all for the university's readers,
-        a dean's school, or the departments they head."""
+        a dean's school, or the departments they head.
+        """
         departments = [unit for unit in self._units() if unit.kind == "department"]
         if principal.has(Permission.REPORTING_OVERVIEW):
             return departments
@@ -540,7 +541,8 @@ class ReportingService:
         department_id: str | None = None,
     ) -> bytes:
         """The quarter's report as a Word ("docx"), PDF ("pdf"), Excel ("xlsx") or slide
-        ("pptx") file, and record that it was taken. All four come from one ``build_report``."""
+        ("pptx") file, and record that it was taken. All four come from one ``build_report``.
+        """
         writer = _WRITERS.get(file_format)
         if writer is None:
             raise InvalidRequestError("Choose docx, pdf, xlsx or pptx.", reason="format")

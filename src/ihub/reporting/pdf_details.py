@@ -97,7 +97,8 @@ def _name(value: Any) -> str | None:
 
 def _authors_of_property(value: Any) -> list[str]:
     """The /Author property: one name, or names separated by ";" or "and" (a comma may be
-    inside "Family, Given", so it separates names only when each part has two words)."""
+    inside "Family, Given", so it separates names only when each part has two words).
+    """
     text = _text(value, 3000)
     parts = re.split(r"\s*;\s*|\s+and\s+|\s*&\s*", text)
     if len(parts) == 1 and "," in text:

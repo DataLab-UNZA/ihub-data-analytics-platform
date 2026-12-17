@@ -55,6 +55,7 @@ class OjsRestApi:
         token: An OJS API token; it is sent as a ``Bearer`` header, never in the URL.
         client: The HTTP client to use (tests pass one with recorded responses).
         page_size: Issues requested per page (at most 100).
+
     """
 
     def __init__(
