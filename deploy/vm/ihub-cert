@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# HTTPS for the iHub server (ADR-029): a free Let's Encrypt certificate, renewed by itself.
+# install.sh installs it as /usr/local/sbin/ihub-cert.
+#
+#   sudo ihub-cert issue <name> <email>   the first certificate, e.g.
+#                                         sudo ihub-cert issue 102-210-96-160.sslip.io you@unza.zm
+#   sudo ihub-cert renew                  renew if under 30 days are left (a timer runs this
+#                                         twice a day), then reload Nginx
+#   sudo ihub-cert status                 the certificate's name and expiry date
+#
+# "issue" checks that Nginx serves the challenge folder, asks Let's Encrypt for the
+# certificate (it checks over port 80 that this server answers for <name>), switches Nginx to
+# HTTPS (port 80 then redirects), sets IHUB_PUBLIC_URL to https://<name> and restarts the
+# API and web app, and installs the renewal timer. It is safe to run again. The email gets
+# Let's Encrypt's expiry warnings. Google sign-in then needs https://<name>/auth/google/callback
+# added to the OAuth client's redirect URIs in Google Cloud Console.
+set -euo pipefail
+
+readonly STACK_DIR=${IHUB_STACK_DIR:-/opt/ihub/stack}
+readonly CONF_DIR=${IHUB_CONF_DIR:-/etc/ihub}
+readonly DATA_DIR=${IHUB_DATA_DIR:-/var/lib/ihub}
+readonly PROJECT=${IHUB_PROJECT:-ihub}
+readonly HTTP_PORT=${IHUB_HTTP_PORT:-80}
+readonly HTTPS_PORT=${IHUB_HTTPS_PORT:-443}
+readonly LIVE=$DATA_DIR/letsencrypt/live/ihub
+
+log() { printf '==> %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+usage() {
+  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+compose() { docker compose --project-name "$PROJECT" --project-directory "$STACK_DIR" -f "$STACK_DIR/compose.yaml" "$@"; }
+certbot() { compose --profile jobs run --rm --no-TTY certbot "$@"; }
+
+# Never while a deploy is changing the stack (deploy.sh holds the same lock).
+wait_for_deploys() {
+  [[ -f $STACK_DIR/compose.yaml ]] || die "nothing is deployed yet in $STACK_DIR"
+  exec 9>"$STACK_DIR/.deploy.lock"
+  flock -w 1800 9 || die "a deploy is still running"
+}
+
+# Sets KEY=value in an env file, keeping its owner, mode and other lines.
+set_setting() {
+  local file=$1 key=$2 value=$3 line tmp
+  tmp=$(mktemp)
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == "$key="* ]] || printf '%s\n' "$line"
+  done <"$file" >"$tmp"
+  printf '%s=%s\n' "$key" "$value" >>"$tmp"
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
+}
+
+# Nginx must serve the challenge folder on port 80 before Let's Encrypt is asked: a wrong
+# setup costs nothing here, but Let's Encrypt limits failed attempts to 5 an hour.
+check_challenge_path() {
+  local name=$1 token answer
+  token=ihub-check-$(openssl rand -hex 8)
+  install -d -m 755 "$DATA_DIR/acme/.well-known/acme-challenge"
+  printf '%s\n' "$token" >"$DATA_DIR/acme/.well-known/acme-challenge/$token"
+  answer=$(curl -fsS --max-time 10 -H "Host: $name" "http://127.0.0.1:$HTTP_PORT/.well-known/acme-challenge/$token" || true)
+  rm -f "$DATA_DIR/acme/.well-known/acme-challenge/$token"
+  [[ $answer == "$token" ]] || die "Nginx does not serve $DATA_DIR/acme on port $HTTP_PORT; is the stack running (sudo ihub-status)?"
+  note "Nginx serves the challenge folder"
+  getent hosts "$name" >/dev/null || die "$name does not resolve to an address; check the name"
+}
+
+install_timer() {
+  cat >/etc/systemd/system/ihub-cert.service <<UNIT
+[Unit]
+Description=Renew the iHub HTTPS certificate when under 30 days are left
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ihub-cert renew
+UNIT
+  cat >/etc/systemd/system/ihub-cert.timer <<'UNIT'
+# Twice a day, as Let's Encrypt recommends; certbot renews only under 30 days before expiry.
+[Unit]
+Description=Twice-daily iHub HTTPS certificate renewal
+
+[Timer]
+OnCalendar=*-*-* 03,15:00:00 UTC
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --quiet --now ihub-cert.timer
+  note "renewal timer: ihub-cert.timer (twice a day)"
+}
+
+issue() {
+  local name=${1:-} email=${2:-}
+  name=${name,,}
+  [[ $name =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] ||
+    die "name the server, e.g. 102-210-96-160.sslip.io (a domain name, not an address)"
+  [[ ! $name =~ ^[0-9.]+$ ]] || die "Let's Encrypt needs a name, not an address: try ${name//./-}.sslip.io"
+  [[ $email =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "give an email address for expiry warnings"
+  [[ $(id -u) == 0 ]] || die "run this with sudo"
+  wait_for_deploys
+
+  log "Checking before asking Let's Encrypt"
+  check_challenge_path "$name"
+
+  log "Asking Let's Encrypt for a certificate for $name"
+  certbot certonly --webroot --webroot-path /var/www/acme --cert-name ihub --domain "$name" \
+    --email "$email" --agree-tos --no-eff-email --non-interactive --keep-until-expiring
+  printf '%s\n' "$name" >"$DATA_DIR/letsencrypt/ihub-domain"
+
+  log "Switching Nginx to HTTPS"
+  compose up --detach --force-recreate --wait --wait-timeout 120 nginx
+  curl -fsS --max-time 10 --resolve "$name:$HTTPS_PORT:127.0.0.1" "https://$name:$HTTPS_PORT/nginx-health" >/dev/null ||
+    die "Nginx does not answer over HTTPS; see: docker compose logs nginx"
+  note "https://$name answers"
+
+  log "Pointing the app at https://$name"
+  set_setting "$CONF_DIR/api.env" IHUB_PUBLIC_URL "https://$name"
+  compose up --detach --force-recreate --wait --wait-timeout 300 api web
+  note "IHUB_PUBLIC_URL=https://$name in $CONF_DIR/api.env"
+
+  install_timer
+  cat <<DONE
+
+HTTPS is on: https://$name (http:// now redirects there).
+For Google sign-in, add this redirect URI to the OAuth client in Google Cloud Console:
+  https://$name/auth/google/callback
+DONE
+}
+
+renew() {
+  wait_for_deploys
+  [[ -s $LIVE/fullchain.pem ]] || {
+    note "no certificate yet: sudo ihub-cert issue <name> <email>"
+    return 0
+  }
+  certbot renew --webroot --webroot-path /var/www/acme --non-interactive --quiet
+  # Nginx reads the renewed files on reload; requests in flight are not dropped.
+  compose exec -T nginx nginx -s reload
+}
+
+status() {
+  if [[ ! -s $LIVE/fullchain.pem ]]; then
+    printf 'no certificate yet: HTTP only (sudo ihub-cert issue <name> <email>)\n'
+    return 0
+  fi
+  printf '%s, expires %s\n' "$(cat "$DATA_DIR/letsencrypt/ihub-domain" 2>/dev/null || echo unknown)" \
+    "$(openssl x509 -enddate -noout -in "$LIVE/fullchain.pem" | cut -d= -f2)"
+}
+
+case ${1:-} in
+  issue) shift; issue "$@" ;;
+  renew) renew ;;
+  status) status ;;
+  -h | --help) usage 0 ;;
+  *) usage 1 ;;
+esac

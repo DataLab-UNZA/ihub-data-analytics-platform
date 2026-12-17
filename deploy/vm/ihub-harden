@@ -16,7 +16,7 @@
 #   - firewall (ufw): only SSH (rate-limited), 80 and 443 are open;
 #   - fail2ban bans for an hour an address that fails SSH sign-in 5 times in 10 minutes, or
 #     that Nginx refuses 60 times in 10 minutes for going over its limits
-#     (deploy/vm/nginx/ihub.conf). Addresses listed in /etc/ihub/trusted-cidrs, one per
+#     (deploy/vm/nginx/common.conf). Addresses listed in /etc/ihub/trusted-cidrs, one per
 #     line, are never banned. "sudo fail2ban-client set sshd unbanip <address>" lifts a ban.
 #
 # For tests (tests/vm/harden_test.sh): --no-apply writes the files without installing

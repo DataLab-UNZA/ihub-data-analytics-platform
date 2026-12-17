@@ -143,7 +143,7 @@ The `GCP_*` and `IHUB_*` variables and secrets still in GitHub, and its `product
 **fail2ban.** `sudo fail2ban-client status sshd` (or `ihub-edge`) lists the bans. `sudo fail2ban-client set ihub-edge unbanip <address>` lifts one. Ranges that must never be banned, such as UNZA's own, go in `/etc/ihub/trusted-cidrs`, one per line; then run `sudo ihub-harden`.
 
 **Limits inside the stack.**
-- **Nginx** (`deploy/vm/nginx/ihub.conf`):
+- **Nginx** (`deploy/vm/nginx/common.conf` and `app.inc`):
   - 15 requests a second per address, in bursts of up to 80. The web app's static files don't count.
   - 30 a minute for exports, Explore queries and PDF reading.
   - 20 a minute for sign-in.
@@ -193,7 +193,31 @@ sudo -u ihub docker compose start api web
 
 ## HTTPS and Google sign-in
 
-Sign-in cookies are marked Secure only over HTTPS, and Google sign-in needs it, so move to HTTPS before real use. It needs a domain name pointing at the server, and a certificate mounted into the `nginx` container with a `listen 443 ssl` server in `deploy/vm/nginx/ihub.conf`; this is a follow-up change. Until then, sign-in by emailed code works over HTTP.
+HTTPS uses a free Let's Encrypt certificate ([ADR-029](decisions/ADR-029-https-on-the-vm.md)). The server needs a name. `<address with dashes>.sslip.io` (for example `102-210-96-160.sslip.io`) points at the address with no DNS to set up; a UNZA name works the same way. Ports 80 and 443 must be reachable from the internet. On the server:
+
+```bash
+sudo ihub-cert issue 102-210-96-160.sslip.io you@unza.zm
+```
+
+It does these things:
+- checks that Nginx serves the challenge folder;
+- gets the certificate (Let's Encrypt checks over port 80);
+- switches Nginx to HTTPS: `http://` redirects, there is HSTS, and only TLS 1.2 and 1.3 are allowed;
+- sets `IHUB_PUBLIC_URL=https://<name>` in `/etc/ihub/api.env` and restarts the API and web app;
+- installs `ihub-cert.timer`, which renews twice a day when under 30 days are left and reloads Nginx.
+
+Then add `https://<name>/auth/google/callback` to the OAuth client's redirect URIs in Google Cloud Console, so Google sign-in works.
+
+- `sudo ihub-cert status` shows the name and the expiry date.
+- `sudo ihub-cert renew` renews by hand.
+- A server that had `install.sh` run before this change gets the command with:
+
+  ```bash
+  curl -fsSLo /tmp/ihub-cert https://raw.githubusercontent.com/DataLab-UNZA/ihub-data-analytics-platform/main/deploy/vm/ihub-cert
+  sudo install -m 755 /tmp/ihub-cert /usr/local/sbin/ihub-cert
+  ```
+
+**If the certificate cannot be issued,** certbot's error says why, and nothing changes: the site stays on HTTP. The usual cause is that port 80 is not reachable from outside UNZA. Ask UNZA ICT to open ports 80 and 443 to the server, or see ADR-029's fallback. Until then, sign-in by emailed code works over HTTP; cookies are marked Secure only over HTTPS.
 
 ## Private files
 

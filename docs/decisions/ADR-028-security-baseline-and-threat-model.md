@@ -22,7 +22,7 @@ Status: **Done** (built and tested), **Planned** (module named), **Outside the a
 | # | Attack | Already in place | Controls to add (module) | Status |
 |---|---|---|---|---|
 | 1 | DoS / DDoS | Sign-in rate limit in nginx; email-code limits per address | nginx request and connection limits, slow-client timeouts; container CPU, memory and process limits; uvicorn concurrency limit (M1). Rate limits in the app, for Cloud Run too (M3). Volumetric floods beyond the VM's link need an upstream filter: Cloud Run standby (M9); a scrubbing service is a decision for UNZA ICT | Edge and host limits: Done (M1); Planned (M3, M9); volumetric: Outside the app (UNZA ICT) |
-| 2 | Man in the middle | Cookies are httpOnly and SameSite | HTTPS with HSTS on the VM (M2); Cloud Run is HTTPS only (M9); outgoing calls verify certificates (connectors, `tls.py`) | Planned (M2, M9) |
+| 2 | Man in the middle | Cookies are httpOnly and SameSite | HTTPS with HSTS on the VM (M2, ADR-029); Cloud Run is HTTPS only (M9); outgoing calls verify certificates (connectors, `tls.py`) | VM: Done (M2); Planned (M9) |
 | 3 | Phishing | Sign-in needs no password; email codes expire in 10 minutes | Emails carry no link except the site's own address and say iHub never asks for a code; new sign-in notices (M5) | Planned (M5); staff awareness: Outside the app (UNZA ICT) |
 | 4 | Whale phishing | Roles limit what each account sees | A second factor (TOTP) for administrators and executives (M5); admins told of every role change (M5) | Planned (M5) |
 | 5 | Spear phishing | As 3 | As 3 and 4; email sender authentication (SPF, DKIM, DMARC) of the sending domain | Planned (M5); DMARC: Outside the app (domain owner) |
@@ -30,15 +30,15 @@ Status: **Done** (built and tested), **Planned** (module named), **Outside the a
 | 7 | Password attacks | No passwords: Google or one-time email codes | Account lockout after repeated wrong codes (M3); SSH by key only (M1: `ihub-harden --ssh-keys-only`, once the admin signs in with a key) | SSH: Done (M1); Planned (M3) |
 | 8 | SQL injection | Parameters everywhere; Explore names come from an allow-list | Least-privilege database login (M6); ruff `S608` enforced; fuzz tests of the query builder (M6) | Planned (M6) |
 | 9 | URL interpretation | Every API route checks a permission (ADR-010) | A test that fails if any route lacks a permission check; object-level checks (M6); preview pages hidden in production (M4); second factor for admin pages (M5) | Planned (M4, M5, M6) |
-| 10 | DNS spoofing | Outgoing calls verify certificates | HSTS so browsers refuse a spoofed plain-HTTP site (M2); DNSSEC is the domain owner's | Planned (M2); DNSSEC: Outside the app |
-| 11 | Session hijacking | Refresh tokens rotate and a reused one revokes the whole session (ADR-010) | Secure, `__Host-` cookies over HTTPS (M2); list and revoke sessions; sessions revoked on role change (M5) | Planned (M2, M5) |
+| 10 | DNS spoofing | Outgoing calls verify certificates | HSTS so browsers refuse a spoofed plain-HTTP site (M2); DNSSEC is the domain owner's | HSTS: Done (M2); DNSSEC: Outside the app (sslip.io, then UNZA ICT) |
+| 11 | Session hijacking | Refresh tokens rotate and a reused one revokes the whole session (ADR-010) | Secure cookies over HTTPS (M2; `__Host-` not needed, see ADR-029); list and revoke sessions; sessions revoked on role change (M5) | Secure cookies: Done (M2); Planned (M5) |
 | 12 | Brute force | Five wrong tries per code, five codes an hour per address | Per-IP and global limits and lockout (M3); fail2ban on SSH and nginx (M1) | fail2ban: Done (M1); Planned (M3) |
 | 13 | Web attacks (CSRF, parameter tampering) | Origin check on writes; SameSite cookies | Writes need Origin or Referer and `Sec-Fetch-Site` (M4); object-level authorisation tests (M6) | Planned (M4, M6) |
 | 14 | Insider threats | Roles; audit log of sign-ins; reporting audit log is append-only | Second factor for sensitive permissions; alerts on role changes (M5); app database login without ownership (M6); admin emails out of the workflows (M9) | Planned (M5, M6, M9) |
 | 15 | Trojan horses | Locked dependencies | Signed images verified before deploy; SBOM and image scanning (M8); dependency audit in CI (M0) | Planned (M8); M0 Done |
 | 16 | Drive-by attacks | No third-party scripts | Content-Security-Policy with nonces and the other browser headers (M4) | Planned (M4) |
 | 17 | Cross-site scripting | React escapes output; no raw HTML rendering | CSP (M4); lint rules forbidding raw HTML (M4) | Planned (M4) |
-| 18 | Eavesdropping | PostgreSQL only on localhost and SSH tunnels | HTTPS (M2, M9) | Planned (M2, M9) |
+| 18 | Eavesdropping | PostgreSQL only on localhost and SSH tunnels | HTTPS (M2, M9) | VM: Done (M2); Planned (M9) |
 | 19 | Birthday attacks | SHA-256 and HMAC-SHA256 throughout; 256-bit keys | ruff `S324` forbids MD5 and SHA-1 (M0) | Done (M0) |
 | 20 | Malware | Uploads checked by type and size | Photos re-encoded, PDFs read in a sandboxed process (M7); image scanning (M8) | Planned (M7, M8) |
 

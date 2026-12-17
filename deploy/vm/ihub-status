@@ -65,7 +65,8 @@ fi
 heading "Timers"
 systemctl list-timers 'ihub-*' --no-pager 2>/dev/null | sed -n '1,3p' | sed 's/^/  /'
 
-heading "Protection (ihub-harden)"
+heading "Protection (ihub-harden, ihub-cert)"
+if command -v ihub-cert >/dev/null; then printf '  HTTPS    %s\n' "$(ihub-cert status 2>&1)"; fi
 firewall=$(ufw status 2>/dev/null | sed -n 's/^Status: //p')
 printf '  firewall %s\n' "${firewall:-unknown}"
 for jail in sshd ihub-edge; do

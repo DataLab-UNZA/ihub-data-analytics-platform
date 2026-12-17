@@ -18,8 +18,9 @@
 # run Docker) and its folders; writes /etc/ihub/*.env without overwriting them, generating
 # the database passwords and the sign-in secret on this server; installs the deploy command,
 # the status command (sudo ihub-status), a map of the server in /opt/ihub/README.md and
-# the data-refresh and backup timers; hardens the server with ihub-harden (firewall,
-# fail2ban, kernel and SSH settings, security updates); then deploys --ref. No source
+# the data-refresh and backup timers and ihub-cert (HTTPS); hardens the server with
+# ihub-harden (firewall, fail2ban, kernel and SSH settings, security updates); then
+# deploys --ref. No source
 # code is kept: each deploy unpacks a commit into a temporary folder, builds the images and
 # deletes the folder. Secrets such as the SMTP password are typed into /etc/ihub/api.env
 # afterwards, by a person, on the server.
@@ -37,6 +38,7 @@ readonly APP_UID=10001 # the api image's user (Dockerfile.api)
 readonly DEPLOY_CMD=/usr/local/sbin/ihub-deploy
 readonly STATUS_CMD=/usr/local/bin/ihub-status
 readonly HARDEN_CMD=/usr/local/sbin/ihub-harden
+readonly CERT_CMD=/usr/local/sbin/ihub-cert
 
 log() { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -146,6 +148,8 @@ install -d -o root -g root -m 755 "$DATA_DIR"
 install -d -o "$APP_UID" -g "$APP_UID" -m 750 "$DATA_DIR/data"
 install -d -o "$APP_UID" -g "$APP_UID" -m 700 "$DATA_DIR/private" "$DATA_DIR/private/students"
 install -d -o root -g root -m 700 "$BACKUP_DIR"
+# HTTPS (ADR-029): the certificate, and the challenge files Let's Encrypt fetches.
+install -d -o root -g root -m 755 "$DATA_DIR/letsencrypt" "$DATA_DIR/acme"
 install -d -o root -g ihub -m 750 "$CONF_DIR"
 
 # --- 3. Move a native install (ADR-023) to containers ------------------------------------------
@@ -245,6 +249,7 @@ fetch() { # fetch <file in deploy/vm> <destination> <mode>: from the same commit
 fetch ihub-deploy "$DEPLOY_CMD" 755
 fetch ihub-status "$STATUS_CMD" 755
 fetch ihub-harden "$HARDEN_CMD" 755
+fetch ihub-cert "$CERT_CMD" 755
 fetch SERVER_README.md "$HOME_DIR/README.md" 644
 # A line in the login message, so whoever signs in knows where to look.
 cat >/etc/update-motd.d/90-ihub <<'MOTD'
@@ -341,6 +346,7 @@ cat <<DONE
 
 iHub is running in containers. Still to do, by a person on this server:
   1. sudo nano $CONF_DIR/api.env   (SMTP settings for sign-in codes; Google sign-in once HTTPS is on)
+  HTTPS: sudo $CERT_CMD issue <name, e.g. 1-2-3-4.sslip.io> <your email>
   2. cd $STACK_DIR && sudo -u ihub docker compose up -d --force-recreate api web
   3. Once you sign in to this server with an SSH key: sudo $HARDEN_CMD --ssh-keys-only
 See docs/DEPLOYMENT.md for DBeaver, HTTPS, deploys from GitHub and backups.

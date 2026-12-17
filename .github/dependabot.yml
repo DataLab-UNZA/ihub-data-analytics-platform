@@ -24,11 +24,25 @@ updates:
     directory: /
     schedule: { interval: weekly, day: monday }
 
+  # Base images. A new Python or Node.js version is a decision, not an update: the code, its
+  # locked packages and CI are for Python 3.12 (CLAUDE.md) and Node.js's long-term release.
   - package-ecosystem: docker
     directories: [/, /web]
     schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: node
+        update-types: [version-update:semver-major]
 
-  # The PostgreSQL and nginx images of the server's Compose stack.
+  # The images of the server's Compose stack. A new PostgreSQL major version needs its data
+  # upgraded (pg_upgrade), and nginx's odd minor versions are its test line, so both move
+  # by hand; patches and certbot updates come through here.
   - package-ecosystem: docker-compose
     directory: /deploy/vm
     schedule: { interval: weekly, day: monday }
+    ignore:
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+      - dependency-name: nginx
+        update-types: [version-update:semver-minor]

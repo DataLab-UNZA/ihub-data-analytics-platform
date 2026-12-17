@@ -17,7 +17,11 @@
 #      no-exec temporary folders, the API runs two workers, Nginx refuses odd methods and
 #      probes for hidden files, cuts off a client that sends its headers too slowly, answers
 #      bursts with 429 and logs each refusal where fail2ban reads it;
-#   9. the private files (student extracts, staff roster) are exactly as they were before.
+#   9. HTTPS (ADR-029, M2): ihub-cert refuses addresses and does nothing without a
+#      certificate; Nginx serves Let's Encrypt's challenge folder; with a certificate (a
+#      self-signed one here) Nginx switches to HTTPS with HSTS, TLS 1.2 and 1.3 only and
+#      HTTP/2, port 80 redirects except for the challenge folder, and a renewal reloads it;
+#  10. the private files (student extracts, staff roster) are exactly as they were before.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -25,6 +29,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/ihub-stack-test.XXXXXX")
 export IHUB_PROJECT=ihub-stack-test
 export IHUB_STACK_DIR=$work/stack IHUB_CONF_DIR=$work/conf IHUB_DATA_DIR=$work/data
 export IHUB_BACKUP_DIR=$work/backups IHUB_LOG_DIR=$work/logs IHUB_HTTP_PORT=${IHUB_TEST_HTTP_PORT:-18080}
+export IHUB_HTTPS_PORT=${IHUB_TEST_HTTPS_PORT:-18443}
 IHUB_USER=$(id -un)
 export IHUB_PG_PORT=${IHUB_TEST_PG_PORT:-15432} IHUB_USER
 # Where ihub-deploy unpacks the source: only the deploy writes here, so it must end empty.
@@ -55,8 +60,10 @@ bundle() {
 deploy() { bundle | TMPDIR=$SRC_TMP "$repo/deploy/vm/ihub-deploy" "$1"; }
 running_tag() { compose ps --format '{{.Image}}' api | sed 's/^ihub-api://'; }
 
-mkdir -p "$IHUB_CONF_DIR" "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private/students" "$IHUB_BACKUP_DIR" "$SRC_TMP"
-chmod 777 "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private" "$IHUB_BACKUP_DIR"
+mkdir -p "$IHUB_CONF_DIR" "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private/students" "$IHUB_BACKUP_DIR" "$SRC_TMP" \
+  "$IHUB_DATA_DIR/letsencrypt" "$IHUB_DATA_DIR/acme/.well-known/acme-challenge"
+# certbot runs as root without capabilities, so it can write only where everyone may.
+chmod 777 "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private" "$IHUB_BACKUP_DIR" "$IHUB_DATA_DIR/letsencrypt"
 # Stand-ins for the private files (never real ones): deploys, data loads, backups and rollbacks
 # must leave them exactly as they are.
 printf 'synthetic student extract\n' >"$IHUB_DATA_DIR/private/students/stack-test.xlsx"
@@ -224,7 +231,57 @@ grep -q '^429$' "$work/export.codes" || fail "15 exports in a row were all let t
 pass "exports have their own, stricter limit"
 sleep 6 # the per-address allowance refills before anything else asks
 
-# --- 9. Private files untouched -------------------------------------------------------------
+# --- 9. HTTPS ----------------------------------------------------------------------------------
+cert="$repo/deploy/vm/ihub-cert"
+if "$cert" issue 102.210.96.160 admin@example.org >"$work/cert.log" 2>&1; then fail "ihub-cert accepted an address"; fi
+grep -q '102-210-96-160.sslip.io' "$work/cert.log" || fail "ihub-cert does not suggest the sslip.io name: $(cat "$work/cert.log")"
+[[ $("$cert" status) == "no certificate yet"* ]] || fail "ihub-cert status does not say there is no certificate"
+renewal=$("$cert" renew)
+grep -q 'no certificate yet' <<<"$renewal" || fail "ihub-cert renew did something without a certificate"
+pass "ihub-cert refuses addresses and changes nothing before there is a certificate"
+
+token=$(openssl rand -hex 8)
+printf '%s\n' "$token" >"$IHUB_DATA_DIR/acme/.well-known/acme-challenge/$token"
+[[ $(curl -fsS "$BASE/.well-known/acme-challenge/$token") == "$token" ]] || fail "Nginx does not serve the challenge folder"
+pass "Nginx serves Let's Encrypt's challenge folder on port 80"
+
+# A self-signed certificate for localhost, where ihub-cert would put Let's Encrypt's.
+live=$IHUB_DATA_DIR/letsencrypt/live/ihub
+mkdir -p "$live"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+  -keyout "$live/privkey.pem" -out "$live/fullchain.pem" 2>/dev/null
+chmod 644 "$live/privkey.pem"
+printf 'localhost\n' >"$IHUB_DATA_DIR/letsencrypt/ihub-domain"
+compose up --detach --force-recreate --wait --wait-timeout 120 nginx >/dev/null
+tls=(--resolve "localhost:$IHUB_HTTPS_PORT:127.0.0.1" --cacert "$live/fullchain.pem")
+secure_base=https://localhost:$IHUB_HTTPS_PORT
+health=$(curl -fsS "${tls[@]}" "$secure_base/healthz") || fail "the app does not answer over HTTPS"
+[[ $(jq -r .mart_available <<<"$health") == true ]] || fail "the app over HTTPS cannot read the mart: $health"
+headers=$(curl -fsS "${tls[@]}" -D - -o /dev/null "$secure_base/login")
+grep -qi '^strict-transport-security: max-age=63072000' <<<"$headers" || fail "HTTPS responses carry no HSTS header"
+[[ $(curl -s "${tls[@]}" -o /dev/null -w '%{http_version}' --http2 "$secure_base/login") == 2 ]] || fail "HTTP/2 is off"
+pass "with a certificate the app answers over HTTPS, with HSTS and HTTP/2"
+
+redirect=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/publications?year=2024")
+[[ $redirect == "301 https://localhost/publications?year=2024" ]] || fail "port 80 does not redirect to HTTPS: $redirect"
+[[ $(curl -fsS "$BASE/.well-known/acme-challenge/$token") == "$token" ]] || fail "renewals cannot reach the challenge folder"
+[[ $(curl -fsS "$BASE/nginx-health") == ok ]] || fail "the health check stopped answering on port 80"
+pass "port 80 redirects to HTTPS, except for renewals and the health check"
+
+for version in 1.2 1.3; do
+  curl -fsS "${tls[@]}" --tlsv"$version" --tls-max "$version" -o /dev/null "$secure_base/nginx-health" ||
+    fail "TLS $version is refused"
+done
+nginx_config=$(compose exec -T nginx nginx -T 2>/dev/null)
+grep -q '^ssl_protocols TLSv1.2 TLSv1.3;' <<<"$nginx_config" ||
+  fail "Nginx allows TLS versions older than 1.2"
+pass "TLS 1.2 and 1.3 only"
+
+"$cert" renew >/dev/null || fail "ihub-cert renew failed"
+curl -fsS "${tls[@]}" -o /dev/null "$secure_base/nginx-health" || fail "Nginx stopped serving HTTPS after the renewal's reload"
+pass "a renewal runs certbot and reloads Nginx, which keeps serving HTTPS"
+
+# --- 10. Private files untouched -------------------------------------------------------------
 [[ $(private_files) == "$private_before" ]] ||
   fail "the private files changed during deploys, the data load, the backup or the rollback"
 pass "the private files are exactly as they were before"
