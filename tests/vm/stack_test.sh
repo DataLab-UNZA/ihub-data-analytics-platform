@@ -185,8 +185,10 @@ for service in api web; do
     fail "$service's temporary folders allow running programs: $tmpfs"
 done
 pass "every container has memory, CPU and process limits; temporary folders are no-exec"
-workers=$(docker top "$(compose ps -q api)" -o args | grep -c 'multiprocessing.spawn' || true)
-((workers == 2)) || fail "the API runs $workers worker processes, not 2"
+# docker top needs a PID column to tell the container's processes apart.
+processes=$(docker top "$(compose ps -q api)" -o pid,args) || fail "docker top could not list the API's processes"
+workers=$(grep -c 'multiprocessing.spawn' <<<"$processes" || true)
+((workers == 2)) || fail "the API runs $workers worker processes, not 2: $processes"
 pass "the API runs two worker processes"
 
 status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
