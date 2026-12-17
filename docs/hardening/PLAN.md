@@ -17,7 +17,7 @@ The work that takes iHub from a working prototype to a production service: the g
 | M0 | Quality and security gates in CI, threat model, this tracker | 15, 19 | Done | [DataLab-UNZA/ihub-data-analytics-platform#86](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/86), self-rated 10/10 |
 | M1 | Edge and host hardening on the server: nginx limits and timeouts, container limits, firewall, fail2ban, security updates, SSH | 1, 6, 7, 12 | Done | [DataLab-UNZA/ihub-data-analytics-platform#95](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/95), self-rated 10/10 |
 | M2 | HTTPS on the server (Let's Encrypt for `102-210-96-160.sslip.io`, or restricted access if that cannot work) | 2, 10, 11, 18 | Done | [DataLab-UNZA/ihub-data-analytics-platform#96](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/96), self-rated 10/10 |
-| M3 | Rate limits, lockout and security events in the app | 1, 7, 12 | In review | Pull request to follow, self-rated 10/10 |
+| M3 | Rate limits, lockout and security events in the app | 1, 7, 12 | In review | [DataLab-UNZA/ihub-data-analytics-platform#100](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/100), self-rated 10/10 |
 | M4 | Web: Content-Security-Policy, stricter CSRF checks, preview pages hidden | 9, 13, 16, 17 | Next | |
 | M5 | Second factor (TOTP) for sensitive roles, session list and revocation, safer emails | 3, 4, 5, 11, 14 | | |
 | M6 | Least privilege for data: app database login, route and object authorisation tests, query fuzzing | 8, 9, 13, 14 | | |
