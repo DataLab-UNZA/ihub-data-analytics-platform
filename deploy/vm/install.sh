@@ -17,8 +17,9 @@
 # It installs Docker Engine from Docker's own repository; creates the ihub user (allowed to
 # run Docker) and its folders; writes /etc/ihub/*.env without overwriting them, generating
 # the database passwords and the sign-in secret on this server; installs the deploy command,
-# the status command (sudo ihub-status), a map of the server in /opt/ihub/README.md,
-# the data-refresh and backup timers and the firewall rules; then deploys --ref. No source
+# the status command (sudo ihub-status), a map of the server in /opt/ihub/README.md and
+# the data-refresh and backup timers; hardens the server with ihub-harden (firewall,
+# fail2ban, kernel and SSH settings, security updates); then deploys --ref. No source
 # code is kept: each deploy unpacks a commit into a temporary folder, builds the images and
 # deletes the folder. Secrets such as the SMTP password are typed into /etc/ihub/api.env
 # afterwards, by a person, on the server.
@@ -35,6 +36,7 @@ readonly CONF_DIR=/etc/ihub
 readonly APP_UID=10001 # the api image's user (Dockerfile.api)
 readonly DEPLOY_CMD=/usr/local/sbin/ihub-deploy
 readonly STATUS_CMD=/usr/local/bin/ihub-status
+readonly HARDEN_CMD=/usr/local/sbin/ihub-harden
 
 log() { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -99,13 +101,7 @@ secret() { openssl rand -hex "$1"; }
 log "System packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q --no-install-recommends ca-certificates curl gnupg jq openssl ufw unattended-upgrades
-
-# Security updates install themselves (the Ubuntu default, made explicit).
-cat >/etc/apt/apt.conf.d/20auto-upgrades <<'APT'
-APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "1";
-APT
+apt-get install -y -q --no-install-recommends ca-certificates curl gnupg jq openssl
 
 log "Docker Engine and Compose (Docker's signed apt repository)"
 if ! docker compose version >/dev/null 2>&1; then
@@ -229,7 +225,7 @@ ensure_setting "$web" IHUB_REPORTING_ENABLED "$(setting "$api" IHUB_REPORTING_EN
 ensure_setting "$web" IHUB_SHOW_PREVIEWS false
 
 # --- 5. Deploy and status commands, server map, timers, firewall --------------------------------
-log "The deploy command ($DEPLOY_CMD), the status command ($STATUS_CMD) and the server map"
+log "The deploy, status and hardening commands and the server map"
 resolved="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github.sha' \
   "https://api.github.com/repos/$REPO_SLUG/commits/$ref")" || die "no commit, tag or branch called $ref on GitHub"
 [[ $resolved =~ ^[0-9a-f]{40}$ ]] || die "GitHub did not return a commit for $ref"
@@ -241,13 +237,14 @@ fetch() { # fetch <file in deploy/vm> <destination> <mode>: from the same commit
   curl -fsSL --retry 3 -o "$tmp" "https://raw.githubusercontent.com/$REPO_SLUG/$sha/deploy/vm/$1" ||
     die "could not download deploy/vm/$1"
   if [[ $3 == 755 ]]; then
-    head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash' || die "the downloaded $1 is not a script"
+    [[ $(head -n 1 "$tmp") == '#!/usr/bin/env bash' ]] || die "the downloaded $1 is not a script"
   fi
   install -o root -g root -m "$3" "$tmp" "$2"
   rm -f "$tmp"
 }
 fetch ihub-deploy "$DEPLOY_CMD" 755
 fetch ihub-status "$STATUS_CMD" 755
+fetch ihub-harden "$HARDEN_CMD" 755
 fetch SERVER_README.md "$HOME_DIR/README.md" 644
 # A line in the login message, so whoever signs in knows where to look.
 cat >/etc/update-motd.d/90-ihub <<'MOTD'
@@ -271,7 +268,7 @@ if [[ -n $deploy_key ]]; then
   # "*" (no password can match) rather than useradd's "!" (locked), which sshd may refuse
   # even for key sign-in.
   usermod -p '*' ihub
-  if sshd -T 2>/dev/null | grep -Eq '^(allowusers|allowgroups) '; then
+  if grep -Eq '^(allowusers|allowgroups) ' < <(sshd -T 2>/dev/null); then
     note "warning: sshd limits who may sign in (AllowUsers/AllowGroups): add ihub there"
   fi
 fi
@@ -329,22 +326,8 @@ systemctl daemon-reload
 systemctl enable --quiet ihub-data.timer ihub-backup.timer
 systemctl start ihub-data.timer ihub-backup.timer
 
-log "Firewall"
-mapfile -t ssh_ports < <({
-  sshd -T 2>/dev/null | awk '/^port /{print $2}'
-  # Ubuntu 24.04 can start sshd from ssh.socket, whose ports replace those in sshd_config.
-  if systemctl is-active --quiet ssh.socket; then
-    systemctl show --property=Listen --value ssh.socket | grep -oE '[0-9]+ \(Stream\)' | cut -d' ' -f1
-  fi
-} | sort -un)
-((${#ssh_ports[@]})) || die "could not read the SSH port from sshd; the firewall was not changed"
-for port in "${ssh_ports[@]}"; do ufw limit "$port/tcp" >/dev/null; done
-ufw allow 80/tcp >/dev/null
-ufw allow 443/tcp >/dev/null
-ufw --force enable >/dev/null
-# Docker publishes ports past ufw, so the stack publishes only 80 (Nginx) and, on this
-# server's localhost only, 5432 (PostgreSQL, for DBeaver through an SSH tunnel).
-note "open: SSH (${ssh_ports[*]}, rate-limited), 80, 443; PostgreSQL on localhost only"
+# Firewall, fail2ban, kernel and SSH settings, security updates (deploy/vm/ihub-harden).
+"$HARDEN_CMD"
 
 # --- 6. First deploy ----------------------------------------------------------------------------
 log "Deploying ${sha:0:12} (GitHub's source, unpacked, built and deleted)"
@@ -359,5 +342,6 @@ cat <<DONE
 iHub is running in containers. Still to do, by a person on this server:
   1. sudo nano $CONF_DIR/api.env   (SMTP settings for sign-in codes; Google sign-in once HTTPS is on)
   2. cd $STACK_DIR && sudo -u ihub docker compose up -d --force-recreate api web
+  3. Once you sign in to this server with an SSH key: sudo $HARDEN_CMD --ssh-keys-only
 See docs/DEPLOYMENT.md for DBeaver, HTTPS, deploys from GitHub and backups.
 DONE

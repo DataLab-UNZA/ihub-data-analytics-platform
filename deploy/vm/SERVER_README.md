@@ -19,6 +19,9 @@ files, backups, timers, disk).
 | Docker volume `ihub_pgdata` | PostgreSQL's data (accounts, saved dashboards, reporting, research marts) | the app |
 | `/usr/local/sbin/ihub-deploy` | the only command GitHub's key may run: deploy a commit, or `refresh-data` | `install.sh` |
 | `/usr/local/bin/ihub-status` | the status screen | `install.sh` |
+| `/usr/local/sbin/ihub-harden` | the server's hardening: firewall, fail2ban, kernel and SSH settings, security updates (safe to run again) | `install.sh` |
+| `/var/log/ihub/edge/error.log` | requests Nginx refused, read by fail2ban (7 days kept) | Nginx |
+| `/etc/ihub/trusted-cidrs` | address ranges fail2ban never bans, one per line (optional) | a person |
 
 No source code is kept here: each deploy unpacks one commit into a temporary folder, builds the
 images and deletes the folder.
@@ -43,4 +46,6 @@ Run from `/opt/ihub/stack`; `dc` means `sudo -u ihub docker compose`.
 | Restart the API (after adding private files) | `dc restart api` |
 | Refresh the data now | `sudo systemctl start ihub-data.service` |
 | Back up now | `sudo systemctl start ihub-backup.service` |
+| Who is banned | `sudo fail2ban-client status sshd` and `sudo fail2ban-client status ihub-edge` |
+| Lift a ban | `sudo fail2ban-client set ihub-edge unbanip <address>` (or `sshd`) |
 | Roll back | on GitHub: Actions → Deploy to VM → Run workflow, with an older commit |

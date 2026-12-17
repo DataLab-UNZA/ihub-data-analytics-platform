@@ -26,9 +26,14 @@ COPY data ./data
 RUN useradd --create-home --uid 10001 app
 USER app
 
+# Uvicorn's limits (ADR-028, row 1): API_WORKERS processes; beyond API_CONCURRENCY requests
+# at once a process answers 503 at once instead of queuing; idle connections close after 5 s;
+# a stop lets requests in flight finish for up to 20 s. The VM runs 2 workers (compose.yaml).
 ENV PATH="/app/.venv/bin:$PATH" \
     IHUB_DUCKDB_PATH=/app/data/ihub.duckdb \
-    API_PORT=8000
+    API_PORT=8000 \
+    API_WORKERS=1 \
+    API_CONCURRENCY=64
 
 EXPOSE 8000
-CMD ["sh", "-c", "exec uvicorn ihub.api.app:app --host 0.0.0.0 --port ${API_PORT} --no-access-log"]
+CMD ["sh", "-c", "exec uvicorn ihub.api.app:app --host 0.0.0.0 --port \"$API_PORT\" --workers \"$API_WORKERS\" --limit-concurrency \"$API_CONCURRENCY\" --timeout-keep-alive 5 --timeout-graceful-shutdown 20 --no-access-log"]
