@@ -1,3 +1,5 @@
+import { notFound } from 'next/navigation';
+import { showPreviews } from '@/lib/previews';
 import Header from '@/components/layout/Header';
 import Button from '@/components/ui/Button';
 import Alert from '@/components/ui/Alert';
@@ -25,6 +27,9 @@ const SWATCHES = [
 
 /** Design-system reference. It embeds the real sidebar and top bar so the specimens stay in sync. */
 export default function FoundationsPage() {
+  if (!showPreviews()) {
+    notFound(); // a design preview, hidden in production (lib/previews)
+  }
   return (
     <FiltersProvider>
       <a className="skip-link" href="#main">

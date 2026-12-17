@@ -26,8 +26,15 @@ limit_req zone=ihub_pages burst=80 nodelay;
 limit_req_status 429;
 limit_req_log_level warn;
 
+# The web app sends these four too (web/src/lib/security-headers.js, for hosts without
+# Nginx); hide its copies so each header is sent once, also on Nginx's own error pages.
+# Its Content-Security-Policy and Cross-Origin-* headers pass through unchanged.
+proxy_hide_header X-Content-Type-Options;
+proxy_hide_header X-Frame-Options;
+proxy_hide_header Referrer-Policy;
+proxy_hide_header Permissions-Policy;
 add_header X-Content-Type-Options nosniff always;
-add_header X-Frame-Options SAMEORIGIN always;
+add_header X-Frame-Options DENY always;
 add_header Referrer-Policy strict-origin-when-cross-origin always;
 add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
 add_header X-Request-ID $request_id always;
