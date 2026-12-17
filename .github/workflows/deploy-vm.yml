@@ -48,7 +48,11 @@ jobs:
       url: ${{ vars.VM_PUBLIC_URL || format('http://{0}', vars.VM_HOST) }}
     env:
       REF: ${{ inputs.ref || github.event.workflow_run.head_sha || github.sha }}
-    timeout-minutes: 45
+    # GitHub's maximum for a job on its own runners (6 hours). The images are built on the
+    # server's slow disk, which can take well over an hour; a deploy cut off part-way
+    # leaves the old release running and has to start again from the beginning. M8 of
+    # docs/hardening/PLAN.md builds the images in CI instead, and brings this back down.
+    timeout-minutes: 360
     steps:
       - name: Check the commit name
         run: |
