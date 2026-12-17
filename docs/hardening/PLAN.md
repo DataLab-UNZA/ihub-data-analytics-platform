@@ -15,7 +15,7 @@ The work that takes iHub from a working prototype to a production service: the g
 | # | Module | Answers (ADR-028 rows) | Status | Pull request |
 |---|---|---|---|---|
 | M0 | Quality and security gates in CI, threat model, this tracker | 15, 19 | Done | [DataLab-UNZA/ihub-data-analytics-platform#86](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/86), self-rated 10/10 |
-| M1 | Edge and host hardening on the server: nginx limits and timeouts, container limits, firewall, fail2ban, security updates, SSH | 1, 6, 7, 12 | In review | |
+| M1 | Edge and host hardening on the server: nginx limits and timeouts, container limits, firewall, fail2ban, security updates, SSH | 1, 6, 7, 12 | In review | [DataLab-UNZA/ihub-data-analytics-platform#95](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/95), self-rated 10/10 |
 | M2 | HTTPS on the server (Let's Encrypt for `102-210-96-160.sslip.io`, or restricted access if that cannot work) | 2, 10, 11, 18 | Next | |
 | M3 | Rate limits, lockout and security events in the app | 1, 7, 12 | | |
 | M4 | Web: Content-Security-Policy, stricter CSRF checks, preview pages hidden | 9, 13, 16, 17 | | |
