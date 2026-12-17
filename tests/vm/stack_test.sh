@@ -180,7 +180,9 @@ for service in postgres api web nginx; do
 done
 for service in api web; do
   tmpfs=$(docker inspect --format '{{json .HostConfig.Tmpfs}}' "$(compose ps -q "$service")")
-  [[ $tmpfs == *noexec* && $tmpfs != *exec,* ]] || fail "$service's temporary folders allow running programs: $tmpfs"
+  # Every temporary folder, each with "noexec" among its options.
+  jq -e 'length > 0 and all(.[]; split(",") | index("noexec"))' <<<"$tmpfs" >/dev/null ||
+    fail "$service's temporary folders allow running programs: $tmpfs"
 done
 pass "every container has memory, CPU and process limits; temporary folders are no-exec"
 workers=$(docker top "$(compose ps -q api)" -o args | grep -c 'multiprocessing.spawn' || true)
