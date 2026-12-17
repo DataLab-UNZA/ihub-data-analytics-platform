@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     # OJS REST API (optional; OAI-PMH needs no token)
     ojs_api_token: str | None = None
 
+    # GitHub token for the data refresh (ihub.warehouse), optional. Without one GitHub allows
+    # 60 requests an hour per address, which a shared CI runner can use up; with one, 1,000.
+    # Read access to public repositories is all it needs.
+    ihub_github_token: SecretStr | None = None
+
     # Environment: "production" (the safe default) or "development" (local conveniences).
     ihub_env: str = "production"
 

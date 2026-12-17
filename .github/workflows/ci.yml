@@ -146,4 +146,8 @@ jobs:
       # DBeaver login, the mart load, the backup and the rollback (tests/vm/stack_test.sh).
       - name: Test the container deploy end to end
         timeout-minutes: 30
+        # The job's own read-only token: without it the data refresh shares the runner's
+        # unauthenticated GitHub allowance (60 requests an hour) and can be refused.
+        env:
+          IHUB_GITHUB_TOKEN: ${{ github.token }}
         run: bash tests/vm/stack_test.sh

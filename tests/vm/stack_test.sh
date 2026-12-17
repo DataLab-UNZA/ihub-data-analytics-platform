@@ -75,6 +75,7 @@ IHUB_AUTH_SECRET=$(openssl rand -hex 48)
 IHUB_DATABASE_URL=postgresql://ihub:$pg_password@postgres:5432/ihub
 IHUB_PUBLIC_URL=$BASE
 IHUB_ALLOWED_EMAIL_DOMAIN=*
+IHUB_GITHUB_TOKEN=${IHUB_GITHUB_TOKEN:-}
 ENV
 cat >"$IHUB_CONF_DIR/web.env" <<'ENV'
 IHUB_REQUIRE_SIGN_IN=true

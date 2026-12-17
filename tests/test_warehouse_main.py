@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import httpx
 import psycopg
 import pytest
+from pydantic import SecretStr
 
 import ihub.warehouse.__main__ as warehouse_main
 from ihub.warehouse.refresh import RefreshError
@@ -20,7 +21,7 @@ from ihub.warehouse.refresh import RefreshError
 def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, str]]:
     """Fake settings and record each call to ``refresh``."""
     recorded: list[tuple[Path, str]] = []
-    settings = SimpleNamespace(ihub_duckdb_path=Path("ihub.duckdb"))
+    settings = SimpleNamespace(ihub_duckdb_path=Path("ihub.duckdb"), ihub_github_token=None)
     monkeypatch.setattr(warehouse_main, "get_settings", lambda: settings)
     monkeypatch.setattr(warehouse_main, "database_url", lambda _: "postgresql://test")
 
@@ -70,3 +71,31 @@ def test_unreachable_service_exits_two(
     monkeypatch.setattr(warehouse_main, "refresh", _raise(error))
     assert warehouse_main.main() == 2
     assert "data refresh failed" in caplog.text
+
+
+def _client_headers(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Run ``main`` and return the headers of the client it handed to ``refresh``."""
+    seen: dict[str, str] = {}
+
+    def fake_refresh(_path: Path, _url: str, client: httpx.Client) -> None:
+        seen.update(client.headers)
+
+    monkeypatch.setattr(warehouse_main, "refresh", fake_refresh)
+    assert warehouse_main.main() == 0
+    return seen
+
+
+def test_no_token_sends_no_authorization(
+    calls: list[tuple[Path, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert "authorization" not in _client_headers(monkeypatch)
+
+
+def test_token_is_sent_to_github(
+    calls: list[tuple[Path, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = SimpleNamespace(
+        ihub_duckdb_path=Path("ihub.duckdb"), ihub_github_token=SecretStr("ghs_example")
+    )
+    monkeypatch.setattr(warehouse_main, "get_settings", lambda: settings)
+    assert _client_headers(monkeypatch)["authorization"] == "Bearer ghs_example"

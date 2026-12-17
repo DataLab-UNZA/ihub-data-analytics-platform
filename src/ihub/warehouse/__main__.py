@@ -22,6 +22,9 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     settings = get_settings()
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ihub-warehouse"}
+    if settings.ihub_github_token is not None:
+        # httpx drops it when GitHub redirects a download to another host.
+        headers["Authorization"] = f"Bearer {settings.ihub_github_token.get_secret_value()}"
     try:
         with httpx.Client(headers=headers, timeout=httpx.Timeout(30, read=120)) as client:
             refresh(settings.ihub_duckdb_path, database_url(settings), client)
