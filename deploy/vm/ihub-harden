@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# Hardens the iHub server's operating system (ADR-028, module M1 of docs/hardening/PLAN.md).
+# install.sh installs it as /usr/local/sbin/ihub-harden and runs it; it is safe to run again,
+# and changes only the files it owns:
+#
+#   sudo ihub-harden                  kernel, firewall, fail2ban, security updates, SSH
+#   sudo ihub-harden --ssh-keys-only  also turn off SSH password sign-in, once the person
+#                                     running this signs in with a key (it checks)
+#   sudo ihub-harden --ssh-passwords  turn SSH password sign-in back on
+#
+# What it does:
+#   - security updates install themselves every day (unattended-upgrades);
+#   - kernel network settings against spoofed and flooding traffic (SYN cookies, reverse-path
+#     filtering, no ICMP redirects or source routing);
+#   - SSH: no root or empty-password sign-in, 4 tries per connection, 30 s to sign in;
+#   - firewall (ufw): only SSH (rate-limited), 80 and 443 are open;
+#   - fail2ban bans for an hour an address that fails SSH sign-in 5 times in 10 minutes, or
+#     that Nginx refuses 60 times in 10 minutes for going over its limits
+#     (deploy/vm/nginx/ihub.conf). Addresses listed in /etc/ihub/trusted-cidrs, one per
+#     line, are never banned. "sudo fail2ban-client set sshd unbanip <address>" lifts a ban.
+#
+# For tests (tests/vm/harden_test.sh): --no-apply writes the files without installing
+# packages or touching services, the firewall or the kernel.
+set -euo pipefail
+
+readonly CONF_DIR=/etc/ihub
+readonly EDGE_LOG_DIR=/var/log/ihub/edge
+readonly SSH_DROP_IN=/etc/ssh/sshd_config.d/10-ihub.conf
+
+log() { printf '==> %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+usage() {
+  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+apply=true
+ssh_passwords=keep # keep | off | on
+while (($#)); do
+  case "$1" in
+    --ssh-keys-only) ssh_passwords=off; shift ;;
+    --ssh-passwords) ssh_passwords=on; shift ;;
+    --no-apply) apply=false; shift ;;
+    -h | --help) usage 0 ;;
+    *) printf 'unknown option: %s\n\n' "$1" >&2; usage 1 ;;
+  esac
+done
+[[ $(id -u) == 0 ]] || die "run this with sudo"
+
+# write_file <path> <mode>: standard input becomes the file, written only when it differs, so
+# a second run changes nothing. Writes "changed" to file descriptor 3 when it wrote.
+write_file() {
+  local path=$1 mode=$2 tmp
+  tmp=$(mktemp)
+  cat >"$tmp"
+  if [[ -f $path ]] && cmp -s "$tmp" "$path"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  install -D -o root -g root -m "$mode" "$tmp" "$path"
+  rm -f "$tmp"
+  note "wrote $1"
+  echo changed >&3
+}
+
+# The SSH ports, as sshd and (on Ubuntu 24.04) ssh.socket listen on them.
+ssh_ports() {
+  {
+    sshd -T 2>/dev/null | awk '/^port /{print $2}'
+    if [[ $apply == true ]] && systemctl is-active --quiet ssh.socket; then
+      systemctl show --property=Listen --value ssh.socket | grep -oE '[0-9]+ \(Stream\)' | cut -d' ' -f1
+    fi
+  } | sort -un
+}
+
+install_packages() {
+  log "Packages: fail2ban, ufw, unattended-upgrades"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -q
+  apt-get install -y -q --no-install-recommends fail2ban python3-systemd ufw unattended-upgrades iptables
+}
+
+security_updates() {
+  log "Security updates install themselves every day"
+  write_file /etc/apt/apt.conf.d/20auto-upgrades 644 <<'APT'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT
+}
+
+kernel_settings() {
+  log "Kernel network settings"
+  # ip_forward is left alone: Docker needs it.
+  write_file /etc/sysctl.d/60-ihub.conf 644 <<'SYSCTL' 3>"$changes"
+# iHub (deploy/vm/ihub-harden): against SYN floods, spoofed addresses and redirected traffic.
+net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_max_syn_backlog = 4096
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv4.conf.default.accept_source_route = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+net.ipv4.icmp_ignore_bogus_error_responses = 1
+net.ipv4.conf.all.log_martians = 1
+kernel.kptr_restrict = 2
+kernel.dmesg_restrict = 1
+SYSCTL
+  if [[ $apply == true && -s $changes ]]; then
+    sysctl --quiet --load=/etc/sysctl.d/60-ihub.conf >/dev/null
+  fi
+}
+
+# The person running this (through sudo) signs in with a key if their authorized_keys has one.
+has_key_sign_in() {
+  local user=${SUDO_USER:-} home
+  [[ -n $user && $user != root ]] || return 1
+  home=$(getent passwd "$user" | cut -d: -f6)
+  grep -Eq '^(ssh-|ecdsa-|sk-)' "$home/.ssh/authorized_keys" 2>/dev/null
+}
+
+# Whether password sign-in ends up on or off: an earlier --ssh-keys-only is kept.
+password_setting() {
+  case $ssh_passwords in
+    on) echo yes ;;
+    off) echo no ;;
+    *) if grep -q '^PasswordAuthentication no' "$SSH_DROP_IN" 2>/dev/null; then echo no; else echo; fi ;;
+  esac
+}
+
+ssh_settings() {
+  log "SSH sign-in"
+  local passwords previous
+  passwords=$(password_setting)
+  if [[ $ssh_passwords == off ]] && ! has_key_sign_in; then
+    die "you do not sign in with an SSH key yet, so passwords stay on. On your phone (Termux) or PC:
+    ssh-keygen -t ed25519
+    ssh-copy-id -p <SSH port> ${SUDO_USER:-you}@<server>
+then sign in again with the key and rerun: sudo ihub-harden --ssh-keys-only"
+  fi
+  previous=$(cat "$SSH_DROP_IN" 2>/dev/null || true)
+  {
+    printf '# iHub (deploy/vm/ihub-harden). The first value sshd reads wins, hence "10-".\n'
+    printf 'PermitRootLogin no\nPermitEmptyPasswords no\nMaxAuthTries 4\nLoginGraceTime 30\n'
+    printf 'X11Forwarding no\nClientAliveInterval 300\nClientAliveCountMax 2\n'
+    [[ -z $passwords ]] || printf 'PasswordAuthentication %s\nKbdInteractiveAuthentication no\n' "$passwords"
+  } | write_file "$SSH_DROP_IN" 644 3>"$changes"
+  [[ -s $changes ]] || return 0
+  if ! sshd -t 2>&1; then
+    # A setting this sshd does not accept: put the old file back, so SSH keeps working.
+    if [[ -n $previous ]]; then printf '%s\n' "$previous" >"$SSH_DROP_IN"; else rm -f "$SSH_DROP_IN"; fi
+    die "sshd refused the new settings; the previous ones are back in place"
+  fi
+  [[ $apply == false ]] || systemctl try-reload-or-restart ssh.service
+  [[ $passwords != no ]] || note "SSH password sign-in is off: keys only"
+}
+
+firewall() {
+  log "Firewall"
+  local port ports
+  mapfile -t ports < <(ssh_ports)
+  ((${#ports[@]})) || die "could not read the SSH port from sshd; the firewall was not changed"
+  for port in "${ports[@]}"; do ufw limit "$port/tcp" >/dev/null; done
+  ufw allow 80/tcp >/dev/null
+  ufw allow 443/tcp >/dev/null
+  ufw --force enable >/dev/null
+  # Docker publishes ports past ufw, so the stack publishes only 80 (Nginx) and, on this
+  # server's localhost only, 5432 (PostgreSQL, for DBeaver through an SSH tunnel).
+  note "open: SSH (${ports[*]}, rate-limited), 80, 443; PostgreSQL on localhost only"
+}
+
+trusted_addresses() {
+  local line addresses="127.0.0.1/8 ::1"
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%%#*}
+    line=${line//[[:space:]]/}
+    [[ -z $line ]] && continue
+    [[ $line =~ ^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$ ]] || die "not an address or range in $CONF_DIR/trusted-cidrs: $line"
+    addresses+=" $line"
+  done < <(cat "$CONF_DIR/trusted-cidrs" 2>/dev/null || true)
+  printf '%s\n' "$addresses"
+}
+
+fail2ban_settings() {
+  log "fail2ban"
+  local ports trusted
+  # Separate assignments, so a malformed trusted address stops the script.
+  trusted=$(trusted_addresses)
+  ports=$(ssh_ports | paste -sd, -)
+  [[ -n $ports ]] || ports=ssh
+  install -d -o root -g root -m 750 "$EDGE_LOG_DIR"
+  [[ -f $EDGE_LOG_DIR/error.log ]] || install -o root -g root -m 640 /dev/null "$EDGE_LOG_DIR/error.log"
+  write_file /etc/fail2ban/jail.d/ihub.local 644 <<JAIL 3>"$changes"
+# iHub (deploy/vm/ihub-harden). Bans last an hour.
+[DEFAULT]
+ignoreip = $trusted
+bantime = 1h
+findtime = 10m
+
+[sshd]
+enabled = true
+port = $ports
+backend = systemd
+maxretry = 5
+
+# Nginx runs in a container, so its traffic is banned in Docker's own chain.
+[ihub-edge]
+enabled = true
+filter = nginx-limit-req
+logpath = $EDGE_LOG_DIR/error.log
+backend = polling
+maxretry = 60
+port = http,https
+banaction = iptables-multiport
+chain = DOCKER-USER
+JAIL
+  # Docker's chain must exist before fail2ban adds its rule to it.
+  write_file /etc/systemd/system/fail2ban.service.d/ihub.conf 644 <<'UNIT' 3>>"$changes"
+[Unit]
+After=docker.service
+Wants=docker.service
+UNIT
+  write_file /etc/logrotate.d/ihub-edge 644 <<LOGROTATE 3>>"$changes"
+$EDGE_LOG_DIR/error.log {
+    daily
+    rotate 7
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+LOGROTATE
+  if [[ $apply == true ]]; then
+    systemctl daemon-reload
+    systemctl enable --quiet fail2ban
+    if [[ -s $changes ]] || ! systemctl is-active --quiet fail2ban; then systemctl restart fail2ban; fi
+  fi
+}
+
+changes=$(mktemp)
+trap 'rm -f "$changes"' EXIT
+[[ $apply == false ]] || install_packages
+security_updates 3>/dev/null
+kernel_settings
+ssh_settings
+[[ $apply == false ]] || firewall
+fail2ban_settings
+log "The server is hardened"

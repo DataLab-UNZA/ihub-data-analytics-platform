@@ -56,9 +56,9 @@ sudo bash install.sh \
   --deploy-key "ssh-ed25519 AAAA... github-deploy"   # the one line in ihub_deploy.pub
 ```
 
-It installs Docker Engine and Compose from Docker's signed repository; creates the `ihub` user (allowed to use Docker, no password) and the folders above; writes `/etc/ihub/*.env`, generating the PostgreSQL passwords and the sign-in secret on the server and keeping any value already there; installs the deploy command, the deploy key (forced to run it, nothing else), the data and backup timers and the firewall (the SSH port sshd uses, rate-limited, plus 80 and 443); deploys `main` (or `--ref <commit or branch>`); and loads the newest data release.
+It installs Docker Engine and Compose from Docker's signed repository; creates the `ihub` user (allowed to use Docker, no password) and the folders above; writes `/etc/ihub/*.env`, generating the PostgreSQL passwords and the sign-in secret on the server and keeping any value already there; installs the deploy command, the deploy key (forced to run it, nothing else) and the data and backup timers; hardens the server with `ihub-harden` (see "Server hardening" below); deploys `main` (or `--ref <commit or branch>`); and loads the newest data release.
 
-**What a deploy does not change.** A deploy replaces the containers and `compose.yaml` only. The command GitHub's key runs (`ihub-deploy`), the timers, the firewall and the settings are installed by `install.sh`. After a merge that changes `deploy/vm/install.sh` or `deploy/vm/ihub-deploy`, download `install.sh` again as above and run `sudo bash install.sh` with no options: it keeps every setting, the deploy key, the data and the private files.
+**What a deploy does not change.** A deploy replaces the containers and `compose.yaml` only. The command GitHub's key runs (`ihub-deploy`), the timers, the hardening and the settings are installed by `install.sh`. After a merge that changes `deploy/vm/install.sh`, `deploy/vm/ihub-deploy` or `deploy/vm/ihub-harden`, download `install.sh` again as above and run `sudo bash install.sh` with no options: it keeps every setting, the deploy key, the data and the private files.
 
 **Moving from the native install (ADR-023).** The same command does it: it stops and removes the `ihub-api`, `ihub-web`, data and backup services and the server's own Nginx, deletes the releases, the Git clone and uv, moves `ihub.duckdb` to `/var/lib/ihub/data`, and keeps the old SQLite stores in `/var/lib/ihub/native` (root only). The existing `api.env` (SMTP, admins) is kept. Accounts start afresh in PostgreSQL: people sign in again, and `--admins` addresses become admins again.
 
@@ -127,6 +127,33 @@ The `GCP_*` and `IHUB_*` variables and secrets still in GitHub, and its `product
 3. `deploy.sh` builds `ihub-api:<commit>` and `ihub-web:<commit>` with iHub's own BuildKit builder, while the live containers keep serving.
 4. It installs the new `compose.yaml` and configuration (keeping the live one aside), runs `docker compose up --wait`, and waits up to `IHUB_HEALTH_TIMEOUT` seconds (300) for every container's health check.
 5. Healthy: it deletes every other `ihub-*` image and empties the build cache. Not healthy: it prints the containers' last log lines, starts the previous release again, deletes the new images, and fails, so the GitHub run is red.
+
+## Server hardening
+
+`install.sh` runs `/usr/local/sbin/ihub-harden` (ADR-028, module M1 of `docs/hardening/PLAN.md`); it is safe to run again with `sudo ihub-harden`. It:
+
+- installs security updates every day (unattended-upgrades);
+- sets the kernel against SYN floods, spoofed addresses and ICMP redirects (`/etc/sysctl.d/60-ihub.conf`);
+- turns off root and empty-password SSH sign-in, and allows 4 tries per connection and 30 s to sign in (`/etc/ssh/sshd_config.d/10-ihub.conf`);
+- opens only SSH (rate-limited), 80 and 443 in the firewall;
+- runs fail2ban: an address is banned for an hour after 5 failed SSH sign-ins, or 60 requests refused by Nginx, in 10 minutes. Nginx's bans go in Docker's `DOCKER-USER` chain, because Nginx runs in a container.
+
+**SSH keys only.** Once you sign in with a key (section 1), run `sudo ihub-harden --ssh-keys-only` to turn password sign-in off. It refuses, and leaves passwords on, if your account has no key yet. `sudo ihub-harden --ssh-passwords` turns passwords back on.
+
+**fail2ban.** `sudo fail2ban-client status sshd` (or `ihub-edge`) lists the bans. `sudo fail2ban-client set ihub-edge unbanip <address>` lifts one. Ranges that must never be banned, such as UNZA's own, go in `/etc/ihub/trusted-cidrs`, one per line; then run `sudo ihub-harden`.
+
+**Limits inside the stack.**
+- **Nginx** (`deploy/vm/nginx/ihub.conf`):
+  - 15 requests a second per address, in bursts of up to 80. The web app's static files don't count.
+  - 30 a minute for exports, Explore queries and PDF reading.
+  - 20 a minute for sign-in.
+  - 50 connections per address.
+  - Clients that send their headers or body too slowly are cut off after 10 to 15 s.
+  - Over a limit, the answer is 429.
+
+  The limits are set high because a whole campus can share one address.
+- **Containers:** each has a ceiling on memory, CPU and processes, and its temporary folders cannot run programs (`compose.yaml`).
+- **API:** two worker processes. Beyond 64 requests at once, each worker answers 503 at once instead of queuing.
 
 ## Everyday commands
 

@@ -5,7 +5,8 @@
 #   sudo ihub-status
 #
 # It only reads: the live version, the containers and their health, the research data
-# release, the private files (counts only), the newest backup, the timers and the free disk.
+# release, the private files (counts only), the newest backup, the timers, the protection
+# (firewall and fail2ban bans) and the free disk.
 # The map of the server's folders is in /opt/ihub/README.md.
 set -uo pipefail
 
@@ -63,6 +64,15 @@ fi
 
 heading "Timers"
 systemctl list-timers 'ihub-*' --no-pager 2>/dev/null | sed -n '1,3p' | sed 's/^/  /'
+
+heading "Protection (ihub-harden)"
+firewall=$(ufw status 2>/dev/null | sed -n 's/^Status: //p')
+printf '  firewall %s\n' "${firewall:-unknown}"
+for jail in sshd ihub-edge; do
+  banned=$(fail2ban-client status "$jail" 2>/dev/null | sed -n 's/.*Currently banned:[[:space:]]*//p')
+  if [[ -n $banned ]]; then state="$banned banned now"; else state="not running (sudo ihub-harden)"; fi
+  printf '  fail2ban %-9s %s\n' "$jail" "$state"
+done
 
 heading "Disk"
 df -h / | sed 's/^/  /'

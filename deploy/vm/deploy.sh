@@ -23,6 +23,7 @@ readonly STACK_DIR=${IHUB_STACK_DIR:-/opt/ihub/stack}
 readonly CONF_DIR=${IHUB_CONF_DIR:-/etc/ihub}
 readonly DATA_DIR=${IHUB_DATA_DIR:-/var/lib/ihub}
 readonly BACKUP_DIR=${IHUB_BACKUP_DIR:-/var/backups/ihub}
+readonly LOG_DIR=${IHUB_LOG_DIR:-/var/log/ihub}
 readonly HTTP_PORT=${IHUB_HTTP_PORT:-80}
 readonly PG_PORT=${IHUB_PG_PORT:-5432}
 readonly WAIT_SECONDS=${IHUB_HEALTH_TIMEOUT:-300}
@@ -78,13 +79,14 @@ staged="$STACK_DIR.new"
 rm -rf "$staged"
 mkdir -p "$staged"
 cp "$SRC/deploy/vm/compose.yaml" "$staged/compose.yaml"
-cp -r "$SRC/deploy/vm/nginx" "$SRC/deploy/vm/postgres" "$staged/"
+cp -R "$SRC/deploy/vm/nginx" "$SRC/deploy/vm/postgres" "$staged/"
 chmod 755 "$staged"/postgres/initdb/*.sh
 cat >"$staged/.env" <<ENV
 IHUB_TAG=$SHA
 IHUB_CONF_DIR=$CONF_DIR
 IHUB_DATA_DIR=$DATA_DIR
 IHUB_BACKUP_DIR=$BACKUP_DIR
+IHUB_LOG_DIR=$LOG_DIR
 IHUB_HTTP_PORT=$HTTP_PORT
 IHUB_PG_PORT=$PG_PORT
 ENV

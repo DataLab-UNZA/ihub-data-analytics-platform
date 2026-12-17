@@ -13,14 +13,18 @@
 #   6. a release that does not become healthy is undone and the previous one keeps running;
 #   7. "ihub-deploy refresh-data" (what GitHub's Pipeline asks for) installs the newest data
 #      release from GitHub, and any other word is refused;
-#   8. the private files (student extracts, staff roster) are exactly as they were before.
+#   8. the edge holds (ADR-028, M1): every container has memory, CPU and process limits and
+#      no-exec temporary folders, the API runs two workers, Nginx refuses odd methods and
+#      probes for hidden files, cuts off a client that sends its headers too slowly, answers
+#      bursts with 429 and logs each refusal where fail2ban reads it;
+#   9. the private files (student extracts, staff roster) are exactly as they were before.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ihub-stack-test.XXXXXX")
 export IHUB_PROJECT=ihub-stack-test
 export IHUB_STACK_DIR=$work/stack IHUB_CONF_DIR=$work/conf IHUB_DATA_DIR=$work/data
-export IHUB_BACKUP_DIR=$work/backups IHUB_HTTP_PORT=${IHUB_TEST_HTTP_PORT:-18080}
+export IHUB_BACKUP_DIR=$work/backups IHUB_LOG_DIR=$work/logs IHUB_HTTP_PORT=${IHUB_TEST_HTTP_PORT:-18080}
 IHUB_USER=$(id -un)
 export IHUB_PG_PORT=${IHUB_TEST_PG_PORT:-15432} IHUB_USER
 # Where ihub-deploy unpacks the source: only the deploy writes here, so it must end empty.
@@ -38,7 +42,7 @@ cleanup() {
   docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^ihub-(api|web):(${sha_a:-x}|${sha_b:-x})$" |
     xargs -r docker image rm >/dev/null 2>&1 || true
   # Files the containers wrote belong to their users; a throwaway container removes them.
-  docker run --rm -v "$work:/w" alpine:3.22 rm -rf /w/data /w/backups >/dev/null 2>&1 || true
+  docker run --rm -v "$work:/w" alpine:3.22 rm -rf /w/data /w/backups /w/logs >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -143,8 +147,8 @@ pass "the research mart loads into PostgreSQL and the reader can query it"
 compose --profile jobs run --rm --no-TTY backup >/dev/null
 dump=$(find "$IHUB_BACKUP_DIR" -name 'ihub-*.dump' | head -n 1)
 [[ -n $dump ]] || fail "no backup was written"
-docker run --rm -v "$IHUB_BACKUP_DIR:/b:ro" postgres:17-alpine pg_restore --list "/b/$(basename "$dump")" |
-  grep -q 'TABLE DATA marts fact_publication' || fail "the backup does not hold the mart"
+contents=$(docker run --rm -v "$IHUB_BACKUP_DIR:/b:ro" postgres:17-alpine pg_restore --list "/b/$(basename "$dump")")
+grep -q 'TABLE DATA marts fact_publication' <<<"$contents" || fail "the backup does not hold the mart"
 pass "the backup is a dump pg_restore can read"
 
 # --- 6. A release that is not healthy in time is undone ----------------------------------------
@@ -168,7 +172,55 @@ fi
 [[ $(reader "SELECT obj_description('marts'::regnamespace)") == data-* ]] || fail "refresh-data did not load the release into PostgreSQL"
 pass "refresh-data installs the newest data release and loads it; other commands are refused"
 
-# --- 8. Private files untouched -------------------------------------------------------------
+# --- 8. The edge holds -------------------------------------------------------------------------
+for service in postgres api web nginx; do
+  read -r memory cpus pids < <(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' \
+    "$(compose ps -q "$service")")
+  ((memory > 0 && cpus > 0 && pids > 0)) || fail "$service has no memory, CPU or process limit ($memory $cpus $pids)"
+done
+for service in api web; do
+  tmpfs=$(docker inspect --format '{{json .HostConfig.Tmpfs}}' "$(compose ps -q "$service")")
+  [[ $tmpfs == *noexec* && $tmpfs != *exec,* ]] || fail "$service's temporary folders allow running programs: $tmpfs"
+done
+pass "every container has memory, CPU and process limits; temporary folders are no-exec"
+workers=$(docker top "$(compose ps -q api)" -o args | grep -c 'multiprocessing.spawn' || true)
+((workers == 2)) || fail "the API runs $workers worker processes, not 2"
+pass "the API runs two worker processes"
+
+status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+[[ $(status -X TRACE "$BASE/") == 405 ]] || fail "Nginx accepts TRACE"
+for probe in /.env /.git/config /wp-login.php /index.php /backup.sql /api/health; do
+  [[ $(status "$BASE$probe") == 404 ]] || fail "Nginx passes on $probe"
+done
+headers=$(curl -fsS -D - -o /dev/null "$BASE/nginx-health")
+grep -qi '^x-request-id: [0-9a-f]\{32\}' <<<"$headers" ||
+  fail "responses carry no request ID"
+pass "Nginx refuses odd methods and probes, and gives every response a request ID"
+
+# A client that never finishes its headers (slowloris) is cut off within client_header_timeout.
+started=$SECONDS
+exec 3<>"/dev/tcp/127.0.0.1/$IHUB_HTTP_PORT"
+printf 'GET / HTTP/1.1\r\nHost: localhost\r\n' >&3
+timeout 30 cat <&3 >/dev/null || fail "Nginx kept a slow client's connection open for 30 s"
+exec 3<&-
+(((SECONDS - started) <= 15)) || fail "Nginx took $((SECONDS - started)) s to drop a slow client"
+pass "a client that sends its headers too slowly is cut off after $((SECONDS - started)) s"
+
+# 200 page requests at once: the burst allowance passes, the rest are refused with 429.
+codes=$(for _ in {1..200}; do printf 'url = "%s/healthz"\noutput = "/dev/null"\n' "$BASE"; done |
+  curl -s --parallel --parallel-max 50 -K - -w '%{http_code}\n' 2>/dev/null || true)
+refused=$(grep -c '^429$' <<<"$codes" || true)
+served=$(grep -c '^200$' <<<"$codes" || true)
+((refused >= 50 && served >= 80)) || fail "a burst of 200 requests: $served served, $refused refused"
+grep -q 'limiting requests, excess: [0-9.]* by zone "ihub_pages", client: ' "$IHUB_LOG_DIR/edge/error.log" ||
+  fail "refused requests are not logged where fail2ban reads them"
+pass "a burst of 200 requests: $served served, $refused refused with 429 and logged for fail2ban"
+for _ in {1..15}; do status "$BASE/export/publications"; echo; done >"$work/export.codes"
+grep -q '^429$' "$work/export.codes" || fail "15 exports in a row were all let through"
+pass "exports have their own, stricter limit"
+sleep 6 # the per-address allowance refills before anything else asks
+
+# --- 9. Private files untouched -------------------------------------------------------------
 [[ $(private_files) == "$private_before" ]] ||
   fail "the private files changed during deploys, the data load, the backup or the rollback"
 pass "the private files are exactly as they were before"
