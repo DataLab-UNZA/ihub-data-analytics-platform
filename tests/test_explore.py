@@ -1,5 +1,7 @@
 """The Explore semantic layer (ihub.mart.explore) and its API: results, safety and RBAC."""
 
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,7 @@ from ihub.mart.explore import (
     AdhocMetric,
     Filter,
     QuerySpec,
+    _plain,  # pyright: ignore[reportPrivateUsage]
     build_query,
     column_values,
     run_query,
@@ -111,6 +114,12 @@ def test_international_share_ignores_unknowns(insights_db: Path) -> None:
         QuerySpec("publications", metrics=["count"], order_by='m0" ; --'),
         QuerySpec("publications", metrics=["count"], row_limit=MAX_ROWS + 1),
         QuerySpec("publications"),
+        QuerySpec("publications", metrics=["count"], filters=[Filter("is_oa", "==", "maybe")]),
+        QuerySpec("publications", metrics=["count"], filters=[Filter("year", "IN", [])]),
+        QuerySpec(
+            "publications", metrics=["count"], filters=[Filter("year", "IN", list(range(1001)))]
+        ),
+        QuerySpec("publications", metrics=["count"], groupby=["year", "is_oa"], series_limit=-1),
     ],
 )
 def test_invalid_specs_are_refused(spec: QuerySpec) -> None:
@@ -196,3 +205,15 @@ def test_csv_neutralises_spreadsheet_formulas(
     assert _csv_safe('=HYPERLINK("x")') == '\'=HYPERLINK("x")'
     assert _csv_safe("Malaria") == "Malaria" and _csv_safe(5) == 5
     assert admin.post("/api/explore/query.csv", json=body).status_code == 400
+
+
+def test_plain_values_are_json_friendly() -> None:
+    assert _plain(Decimal("2.5")) == pytest.approx(2.5)
+    assert _plain(date(2026, 1, 2)) == "2026-01-02"
+    assert _plain(None) is None
+
+
+def test_boolean_filters_accept_text() -> None:
+    spec = QuerySpec("publications", metrics=["count"], filters=[Filter("is_oa", "==", "Yes")])
+    _, params, _ = build_query(spec)
+    assert True in params

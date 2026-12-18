@@ -5,9 +5,17 @@ accounts, saved charts and reporting live in PostgreSQL, one schema each. Withou
 development and tests), each lives in its own SQLite file. Everything else depends only on
 the store protocols (``AuthStore``, ``WorkspaceStore``, ``ReportingStore``,
 ``CounterStore``).
+
+:data:`POSTGRES_STORES` names every PostgreSQL store and its schema, so the migration job
+(``python -m ihub.db.migrate``, ADR-032) prepares exactly the schemas the app uses.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
+
+from psycopg_pool import ConnectionPool
 
 from ihub.auth.postgres_store import PostgresAuthStore
 from ihub.auth.sqlite_store import SqliteAuthStore
@@ -23,6 +31,16 @@ from ihub.settings import Settings
 from ihub.workspace.postgres_store import PostgresWorkspaceStore
 from ihub.workspace.sqlite_store import SqliteWorkspaceStore
 from ihub.workspace.store import WorkspaceStore
+
+POSTGRES_STORES: Mapping[str, Callable[[ConnectionPool, str], object]] = MappingProxyType(
+    {
+        "auth": PostgresAuthStore,
+        "workspace": PostgresWorkspaceStore,
+        "reporting": PostgresReportingStore,
+        "security": PostgresCounterStore,
+    }
+)
+"""Each PostgreSQL store by its default schema; building one creates its tables."""
 
 
 def database_url(settings: Settings) -> str | None:

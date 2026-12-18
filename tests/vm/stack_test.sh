@@ -7,7 +7,9 @@
 #   1. the stack starts healthy behind Nginx, serves the sign-in page and the mart, and the
 #      deploy reports the private files the api can read;
 #   2. no source code is left behind, and only the deployed commit's images remain;
-#   3. the app's data is in PostgreSQL, the DBeaver login can read it and change nothing;
+#   3. the app's data is in PostgreSQL, the DBeaver login can read it and change nothing; the
+#      deploy's migrate job made every schema and the API's own login, which can use the
+#      app's rows but not create or drop tables, rewrite the audit log or read the mart (M6);
 #   4. the research mart loads into PostgreSQL from inside the api image;
 #   5. the backup job writes a dump pg_restore can read;
 #   6. a release that does not become healthy is undone and the previous one keeps running;
@@ -75,6 +77,7 @@ private_files() { (cd "$IHUB_DATA_DIR/private" && find . -type f -print0 | sort 
 private_before=$(private_files)
 pg_password=$(openssl rand -hex 16)
 reader_password=$(openssl rand -hex 16)
+app_password=$(openssl rand -hex 16)
 cat >"$IHUB_CONF_DIR/postgres.env" <<ENV
 POSTGRES_USER=ihub
 POSTGRES_DB=ihub
@@ -85,10 +88,16 @@ cat >"$IHUB_CONF_DIR/api.env" <<ENV
 IHUB_ENV=production
 IHUB_REQUIRE_SIGN_IN=true
 IHUB_AUTH_SECRET=$(openssl rand -hex 48)
-IHUB_DATABASE_URL=postgresql://ihub:$pg_password@postgres:5432/ihub
+IHUB_DATABASE_URL=postgresql://ihub_app:$app_password@postgres:5432/ihub
 IHUB_PUBLIC_URL=$BASE
 IHUB_ALLOWED_EMAIL_DOMAIN=*
 IHUB_GITHUB_TOKEN=${IHUB_GITHUB_TOKEN:-}
+ENV
+# As install.sh writes it: the owner's URL for the jobs that need it, and the API's login.
+cat >"$IHUB_CONF_DIR/owner.env" <<ENV
+IHUB_DATABASE_URL=postgresql://ihub:$pg_password@postgres:5432/ihub
+IHUB_APP_DB_ROLE=ihub_app
+IHUB_APP_DB_PASSWORD=$app_password
 ENV
 cat >"$IHUB_CONF_DIR/web.env" <<'ENV'
 IHUB_REQUIRE_SIGN_IN=true
@@ -134,12 +143,23 @@ pass "no source code or build cache remains; only ihub-*:${sha_a:0:12} images"
 
 # --- 3. App data in PostgreSQL; the DBeaver login reads and cannot write ----------------------
 reader() { compose exec -T -e PGPASSWORD="$reader_password" postgres psql -h 127.0.0.1 -U ihub_reader -d ihub -tAc "$1"; }
-# The API creates the auth schema when it starts; workspace and reporting appear on first use.
+# The deploy's migrate job creates every store's schema before the API starts.
+grep -q "migrate: .*the API's login ihub_app is up to date" "$work/first.log" ||
+  fail "the deploy did not run the migrate job"
 [[ $(reader "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'auth'") -ge 5 ]] ||
   fail "the app's account tables are not in PostgreSQL"
+[[ $(reader "SELECT count(*) FROM pg_namespace WHERE nspname IN ('auth', 'workspace', 'reporting', 'security')") == 4 ]] ||
+  fail "the migrate job did not create every store's schema"
 reader "SELECT count(*) FROM auth.users" >/dev/null || fail "the reader cannot read the app's tables"
 if reader "CREATE TABLE public.x (i int)" >/dev/null 2>&1; then fail "the reader could create a table"; fi
 pass "the app's data is in PostgreSQL; ihub_reader can read it and change nothing"
+app_login() { compose exec -T -e PGPASSWORD="$app_password" postgres psql -h 127.0.0.1 -U ihub_app -d ihub -tAc "$1"; }
+app_login "SELECT count(*) FROM auth.users" >/dev/null || fail "the API's login cannot read the account tables"
+for statement in "CREATE TABLE auth.x (i int)" "DROP TABLE auth.users" "TRUNCATE auth.refresh_tokens" \
+  "DELETE FROM reporting.audit_log" "ALTER TABLE reporting.audit_log DISABLE TRIGGER ALL" "CREATE SCHEMA x"; do
+  if app_login "$statement" >/dev/null 2>&1; then fail "the API's login could run: $statement"; fi
+done
+pass "the API connects with its own login, which uses the app's rows and cannot change tables"
 [[ $(docker port "$(compose ps -q postgres)" 5432/tcp) == "127.0.0.1:$IHUB_PG_PORT" ]] ||
   fail "PostgreSQL is published beyond localhost"
 pass "PostgreSQL listens on the server's localhost only"
@@ -150,7 +170,10 @@ compose --profile jobs run --rm --no-TTY --entrypoint python warehouse -c \
 print(load_mart(Path('/app/data/ihub.duckdb'), os.environ['IHUB_DATABASE_URL'], 'stack-test').total_rows)" >/dev/null
 [[ $(reader "SELECT count(*) FROM marts.fact_publication") -gt 0 ]] || fail "the mart did not load"
 [[ $(reader "SELECT obj_description('marts'::regnamespace)") == stack-test ]] || fail "the release is not recorded"
-pass "the research mart loads into PostgreSQL and the reader can query it"
+if app_login "SELECT count(*) FROM marts.fact_publication" >/dev/null 2>&1; then
+  fail "the API's login can read the research mart in PostgreSQL"
+fi
+pass "the research mart loads into PostgreSQL (as the owner) and the reader can query it"
 
 # --- 5. Backup ------------------------------------------------------------------------------
 compose --profile jobs run --rm --no-TTY backup >/dev/null

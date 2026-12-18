@@ -62,6 +62,9 @@ from ihub.auth.tokens import (
 )
 
 DEFAULT_NEXT_PATH = "/overview"
+# Characters below space, and DEL, are control characters: never part of a return path.
+FIRST_PRINTABLE = 0x20
+DELETE = 0x7F
 
 
 def safe_next_path(value: str | None) -> str:
@@ -75,7 +78,7 @@ def safe_next_path(value: str | None) -> str:
         or not value.startswith("/")
         or value.startswith("//")
         or "\\" in value
-        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+        or any(ord(char) < FIRST_PRINTABLE or ord(char) == DELETE for char in value)
     ):
         return DEFAULT_NEXT_PATH
     return value
@@ -157,6 +160,7 @@ class AuthService:
 
     @property
     def allowed_domain(self) -> str:
+        """The email domain allowed to sign in (``*`` for any)."""
         return self._config.allowed_domain
 
     @property
@@ -167,6 +171,7 @@ class AuthService:
     # Google ----------------------------------------------------------------------------
 
     def start_google(self, next_path: str | None = None) -> GoogleSignInStart:
+        """Begin Google sign-in: the address to send the browser to and the signed flow."""
         google = self._require_google()
         state = secrets.token_urlsafe(24)
         nonce = secrets.token_urlsafe(24)
@@ -188,6 +193,7 @@ class AuthService:
         )
 
     def finish_google(self, *, code: str, state: str, flow: str) -> SignInOutcome:
+        """Finish Google sign-in: tokens, or the ticket for the second step."""
         google = self._require_google()
         data = self._tokens.read_flow(flow)
         expected_state = str(data.get("state", ""))
@@ -212,6 +218,7 @@ class AuthService:
     # Email code ------------------------------------------------------------------------
 
     def request_email_code(self, email: str) -> EmailCodeSent:
+        """Email a one-time sign-in code to ``email``."""
         address = self._config.normalise_email(email)
         self._email_codes.send_code(address)
         return EmailCodeSent(
@@ -220,6 +227,7 @@ class AuthService:
         )
 
     def finish_email_code(self, *, email: str, code: str) -> SignInOutcome:
+        """Check an emailed code: tokens, or the ticket for the second step."""
         address = self._config.normalise_email(email)
         self._email_codes.check_code(address, code)
         return self._sign_in(address, None, SignInMethod.EMAIL_CODE)
@@ -253,6 +261,7 @@ class AuthService:
         )
 
     def second_factor_status(self, principal: Principal) -> SecondFactorStatus:
+        """Whether the caller has set up two-step sign-in, and whether their role needs it."""
         user = self.current_user(principal)
         return SecondFactorStatus(
             enrolled=self._factors.is_enrolled(user.user_id),
@@ -261,6 +270,7 @@ class AuthService:
         )
 
     def begin_second_factor(self, principal: Principal) -> Enrolment:
+        """Start setting up an authenticator app: a new secret and its QR code."""
         user = self.current_user(principal)
         return self._factors.begin(user.user_id, user.email)
 
@@ -297,6 +307,7 @@ class AuthService:
     # Sessions (ADR-031) ----------------------------------------------------------------
 
     def list_sessions(self, principal: Principal) -> list[SessionInfo]:
+        """The caller's signed-in sessions that have not ended."""
         user = self.current_user(principal)
         return self._store.refresh_tokens.active_sessions(user.user_id, self._clock())
 
@@ -329,6 +340,7 @@ class AuthService:
     # Session ---------------------------------------------------------------------------
 
     def refresh(self, refresh_token: str) -> SignInResult:
+        """Swap a refresh token for new tokens (the old one is spent)."""
         try:
             record = self._tokens.check_refresh(refresh_token)
         except RefreshTokenReuseError as exc:
@@ -342,14 +354,24 @@ class AuthService:
         return self._result(user, issued)
 
     def sign_out(self, refresh_token: str) -> None:
+        """End the session the refresh token belongs to."""
         record = self._tokens.end_session(refresh_token)
         if record is not None:
             self._audit("sign_out", user_id=record.user_id)
 
     def principal(self, access_token: str) -> Principal:
-        return self._tokens.verify_access_token(access_token)
+        """The caller behind ``access_token``.
+
+        A sign-in without the second step does not get the permissions that need it
+        (ADR-031), so no service can grant them by checking the role alone (ADR-032).
+        """
+        principal = self._tokens.verify_access_token(access_token)
+        if not self._config.require_second_factor or principal.second_factor:
+            return principal
+        return replace(principal, withheld=SECOND_FACTOR_PERMISSIONS)
 
     def current_user(self, principal: Principal) -> User:
+        """The caller's account as stored now; an invalid token if it is gone or disabled."""
         user = self._store.users.get(principal.user_id)
         if user is None or not user.is_active:
             raise InvalidTokenError()
@@ -385,6 +407,7 @@ class AuthService:
         return updated
 
     def remove_avatar(self, principal: Principal) -> User:
+        """Delete your profile photo."""
         user = self.current_user(principal)
         self._store.avatars.delete(user.user_id)
         updated = replace(user, avatar_updated_at=None)
@@ -392,6 +415,7 @@ class AuthService:
         return updated
 
     def avatar(self, principal: Principal) -> Avatar:
+        """Your profile photo."""
         user = self.current_user(principal)
         avatar = self._store.avatars.get(user.user_id)
         if avatar is None:
@@ -430,12 +454,15 @@ class AuthService:
     # Administration --------------------------------------------------------------------
 
     def list_users(self) -> list[User]:
+        """Every account (administration)."""
         return self._store.users.list_all()
 
     def find_user(self, user_id: str) -> User | None:
+        """The account with ``user_id``, if there is one."""
         return self._store.users.get(user_id)
 
     def recent_events(self, limit: int = 100) -> list[AuthEvent]:
+        """The newest sign-in and administration events, newest first."""
         return self._store.audit.recent(limit)
 
     def update_user(

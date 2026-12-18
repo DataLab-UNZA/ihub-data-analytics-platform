@@ -151,6 +151,10 @@ def test_account_routes_over_http(client: TestClient, h: Harness) -> None:
     assert disguised.status_code == 400
     too_big = client.put("/api/auth/me/avatar", content=PNG + b"\x00" * MAX_AVATAR_BYTES)
     assert too_big.status_code == 400
+    # Sent in chunks with no length given, it is refused once the limit is passed.
+    chunked = client.put("/api/auth/me/avatar", content=iter([PNG, b"\x00" * MAX_AVATAR_BYTES]))
+    assert chunked.status_code == 400
+    assert "2 MB" in chunked.json()["detail"]
     assert client.delete("/api/auth/me/avatar").json()["avatar_updated_at"] is None
 
     new = "new.address@unza.ac.zm"

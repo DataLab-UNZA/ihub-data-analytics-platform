@@ -5,13 +5,18 @@
 #   web      Next.js front end; calls the API inside the stack
 #   api      FastAPI; reads the research data file and keeps the app's data in PostgreSQL
 #   postgres PostgreSQL 17; listens on the server's localhost only (DBeaver via SSH tunnel)
-#   jobs (profile "jobs", started by systemd timers, never left running):
+#   jobs (profile "jobs", run by deploy.sh or systemd timers, never left running):
+#     migrate    creates the app's schemas and the API's own login, as the owner (ADR-032);
+#                deploy.sh runs it before starting the API
 #     warehouse  installs the newest data release and loads the mart into PostgreSQL
 #     backup     a checked pg_dump of the whole database, kept IHUB_BACKUP_DAYS days
 #     certbot    issues and renews the Let's Encrypt certificate (run by ihub-cert)
 #
 # deploy.sh writes .env beside this file: IHUB_TAG (the commit whose images run) and the
-# host folders. Secrets come from the env files in IHUB_CONF_DIR, never from this file.
+# host folders. Secrets come from the env files in IHUB_CONF_DIR, never from this file. The
+# API connects with its own login, which can read and change rows but not tables (ADR-032);
+# only the jobs that need the owner (migrate, warehouse) also read owner.env, which holds the
+# owner's URL. owner.env is optional so that a server not yet moved to the app login works.
 #
 # Every container has a ceiling on memory, CPU and processes, so one that runs away (or is
 # flooded) cannot starve the others or the server (ADR-028, row 1). The figures suit the
@@ -148,11 +153,30 @@ services:
       timeout: 5s
       retries: 6
 
+  migrate:
+    image: ihub-api:${IHUB_TAG:?}
+    profiles: [jobs]
+    command: ["python", "-m", "ihub.db.migrate"]
+    env_file: &owner_env
+      - ${IHUB_CONF_DIR:?}/api.env
+      - path: ${IHUB_CONF_DIR:?}/owner.env
+        required: false
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 64
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [app]
+    depends_on:
+      postgres: { condition: service_healthy }
+
   warehouse:
     image: ihub-api:${IHUB_TAG:?}
     profiles: [jobs]
     command: ["python", "-m", "ihub.warehouse"]
-    env_file: ["${IHUB_CONF_DIR:?}/api.env"]
+    env_file: *owner_env
     environment:
       IHUB_DUCKDB_PATH: /app/data/ihub.duckdb
     mem_limit: 2560m

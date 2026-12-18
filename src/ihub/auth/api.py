@@ -15,10 +15,11 @@ through the Next.js server (the API is a private sidecar), never from a browser 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -66,10 +67,19 @@ PrincipalDep = Annotated[Principal, Depends(current_principal)]
 
 
 def require(permission: Permission) -> Callable[..., Principal]:
-    """A dependency that admits only callers whose role grants ``permission``."""
+    """A dependency that admits only callers whose role grants ``permission``.
 
-    def dependency(principal: PrincipalDep, service: AuthServiceDep) -> Principal:
-        if not principal.has(permission):
+    The permission is declared as the route's security scope, so the OpenAPI document lists
+    what each route needs, and the route audit test reads it from there (ADR-032).
+    """
+
+    # A default rather than Annotated: the scope is only known here, and annotations are
+    # strings (PEP 563) that FastAPI resolves in the module, where ``permission`` is unknown.
+    def dependency(
+        service: AuthServiceDep,
+        principal: Principal = Security(current_principal, scopes=[permission.value]),
+    ) -> Principal:
+        if not principal.role_grants(permission):
             raise PermissionDeniedError("Your role does not allow this.", reason=permission.value)
         _check_second_factor(service, principal, permission)
         return principal
@@ -78,6 +88,8 @@ def require(permission: Permission) -> Callable[..., Principal]:
     return dependency
 
 
+# The OAuth 2 token type of every access token the API issues (RFC 6750).
+BEARER = "bearer"
 SECOND_FACTOR_REASON = "second_factor_required"
 """Sent as the ``X-iHub-Reason`` header, so the web app can offer the set-up page."""
 SECOND_FACTOR_MESSAGE = (
@@ -96,7 +108,12 @@ def _check_second_factor(
         )
 
 
-def current_admin(principal: PrincipalDep, service: AuthServiceDep) -> Principal:
+def current_admin(
+    principal: Annotated[
+        Principal, Security(current_principal, scopes=[Permission.USERS_MANAGE.value])
+    ],
+    service: AuthServiceDep,
+) -> Principal:
     """The caller, who must hold ``users:manage`` according to the store, not just the token.
 
     Administration re-reads the role, so demoting an administrator takes effect at once
@@ -106,13 +123,8 @@ def current_admin(principal: PrincipalDep, service: AuthServiceDep) -> Principal
     if Permission.USERS_MANAGE not in user.permissions:
         raise PermissionDeniedError("Your role does not allow this.", reason="users:manage")
     _check_second_factor(service, principal, Permission.USERS_MANAGE)
-    return Principal(
-        user_id=user.user_id,
-        email=user.email,
-        role=user.role,
-        session_id=principal.session_id,
-        second_factor=principal.second_factor,
-    )
+    # The role as stored now; the second step has been checked, so nothing is withheld.
+    return replace(principal, user_id=user.user_id, email=user.email, role=user.role)
 
 
 AdminDep = Annotated[Principal, Depends(current_admin)]
@@ -122,40 +134,56 @@ AdminDep = Annotated[Principal, Depends(current_admin)]
 
 
 class GoogleStartIn(BaseModel):
+    """Where to go after signing in with Google."""
+
     next: str | None = Field(default=None, max_length=512)
 
 
 class GoogleStartOut(BaseModel):
+    """Google's sign-in address and the signed flow to send back."""
+
     authorization_url: str
     flow: str
     flow_expires_in: int
 
 
 class GoogleCallbackIn(BaseModel):
+    """What Google sent back to the callback page."""
+
     code: str = Field(min_length=1, max_length=2048)
     state: str = Field(min_length=1, max_length=256)
     flow: str = Field(min_length=1, max_length=4096)
 
 
 class EmailCodeRequestIn(BaseModel):
+    """The address to email a sign-in code to."""
+
     email: str = Field(min_length=3, max_length=254)
 
 
 class EmailCodeSentOut(BaseModel):
+    """That a code was sent, and how long it is valid."""
+
     expires_in: int
     resend_after: int
 
 
 class EmailCodeVerifyIn(BaseModel):
+    """An address and the code emailed to it."""
+
     email: str = Field(min_length=3, max_length=254)
     code: str = Field(min_length=1, max_length=16)
 
 
 class RefreshIn(BaseModel):
+    """A refresh token to swap or end."""
+
     refresh_token: str = Field(min_length=1, max_length=256)
 
 
 class UserOut(BaseModel):
+    """A user account as the web app shows it."""
+
     id: str
     email: str
     name: str | None
@@ -169,6 +197,7 @@ class UserOut(BaseModel):
 
     @classmethod
     def of(cls, user: User) -> UserOut:
+        """The account as sent to the web app."""
         return cls(
             id=user.user_id,
             email=user.email,
@@ -184,21 +213,29 @@ class UserOut(BaseModel):
 
 
 class ProfileIn(BaseModel):
+    """Changes to your own name and phone."""
+
     name: str | None = Field(default=None, max_length=200)
     phone: str | None = Field(default=None, max_length=40)
 
 
 class EmailChangeIn(BaseModel):
+    """A new address for your account."""
+
     email: str = Field(min_length=3, max_length=254)
 
 
 class EmailChangeVerifyIn(BaseModel):
+    """The new address and the code emailed to it."""
+
     email: str = Field(min_length=3, max_length=254)
     code: str = Field(min_length=1, max_length=16)
 
 
 class TokenOut(BaseModel):
-    token_type: str = "bearer"
+    """The tokens of a sign-in, and who signed in."""
+
+    token_type: str = BEARER
     access_token: str
     expires_in: int
     refresh_token: str
@@ -208,6 +245,7 @@ class TokenOut(BaseModel):
 
     @classmethod
     def of(cls, result: SignInResult) -> TokenOut:
+        """The tokens of a finished sign-in."""
         return cls(
             access_token=result.access_token,
             expires_in=result.access_expires_in,
@@ -237,11 +275,15 @@ def sign_in_out(outcome: SignInOutcome) -> TokenOut | SecondStepOut:
 
 
 class SecondStepIn(BaseModel):
+    """The ticket from the first step and an authenticator or recovery code."""
+
     ticket: str = Field(min_length=1, max_length=2048)
     code: str = Field(min_length=1, max_length=32)
 
 
 class SecondFactorStatusOut(BaseModel):
+    """Whether two-step sign-in is set up and needed."""
+
     enrolled: bool
     recovery_codes_left: int
     required_for_role: bool
@@ -249,6 +291,7 @@ class SecondFactorStatusOut(BaseModel):
 
     @classmethod
     def of(cls, status_: SecondFactorStatus, principal: Principal) -> SecondFactorStatusOut:
+        """The status as sent to the web app."""
         return cls(
             enrolled=status_.enrolled,
             recovery_codes_left=status_.recovery_codes_left,
@@ -258,21 +301,29 @@ class SecondFactorStatusOut(BaseModel):
 
 
 class EnrolmentOut(BaseModel):
+    """A new authenticator secret, as text and as a QR code."""
+
     secret: str
     uri: str
     qr_svg: str
 
 
 class SecondFactorConfirmOut(BaseModel):
+    """New tokens and the one-time recovery codes, shown once."""
+
     tokens: TokenOut
     recovery_codes: list[str]
 
 
 class CodeIn(BaseModel):
+    """An authenticator or recovery code."""
+
     code: str = Field(min_length=1, max_length=32)
 
 
 class SessionOut(BaseModel):
+    """One signed-in session of the caller."""
+
     id: str
     started_at: datetime
     last_active_at: datetime
@@ -282,6 +333,7 @@ class SessionOut(BaseModel):
 
     @classmethod
     def of(cls, session: SessionInfo, principal: Principal) -> SessionOut:
+        """The session as sent to the web app; ``current`` marks this one."""
         return cls(
             id=session.session_id,
             started_at=session.started_at,
@@ -293,22 +345,30 @@ class SessionOut(BaseModel):
 
 
 class MethodsOut(BaseModel):
+    """The sign-in methods this deployment offers."""
+
     google: bool
     email_code: bool
     allowed_domain: str
 
 
 class UserUpdateIn(BaseModel):
+    """An administrator's change to an account: role or status."""
+
     role: Role | None = None
     status: UserStatus | None = None
 
 
 class RoleOut(BaseModel):
+    """A role and the permissions it grants."""
+
     role: Role
     permissions: list[Permission]
 
 
 class AuditEventOut(BaseModel):
+    """One sign-in or administration event."""
+
     kind: str
     occurred_at: datetime
     user_id: str | None
@@ -317,6 +377,7 @@ class AuditEventOut(BaseModel):
 
     @classmethod
     def of(cls, event: AuthEvent) -> AuditEventOut:
+        """The event as sent to the web app."""
         return cls(
             kind=event.kind,
             occurred_at=event.occurred_at,
@@ -393,6 +454,28 @@ def build_auth_router() -> APIRouter:
         """End the session the refresh token belongs to. Always succeeds."""
         service.sign_out(body.refresh_token)
 
+    _add_profile_routes(router)
+    _add_second_factor_routes(router)
+    _add_session_routes(router)
+    return router
+
+
+async def _read_avatar(request: Request) -> bytes:
+    """The uploaded photo, refused as soon as it is known to be over the size limit."""
+    too_large = InvalidRequestError("The photo must be 2 MB or smaller.", reason="too_large")
+    if int(request.headers.get("content-length") or 0) > MAX_AVATAR_BYTES:
+        raise too_large
+    data = b""
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_AVATAR_BYTES:
+            raise too_large
+    return data
+
+
+def _add_profile_routes(router: APIRouter) -> None:
+    """Your own account under ``/api/auth/me``: profile, photo and email address."""
+
     @router.get("/me")
     def me(principal: PrincipalDep, service: AuthServiceDep, response: Response) -> UserOut:
         """The signed-in user, with the permissions their role grants."""
@@ -409,15 +492,7 @@ def build_auth_router() -> APIRouter:
         request: Request, principal: PrincipalDep, service: AuthServiceDep
     ) -> UserOut:
         """Upload your profile photo as the raw request body (PNG, JPEG or WebP, 2 MB)."""
-        declared = int(request.headers.get("content-length") or 0)
-        if declared > MAX_AVATAR_BYTES:
-            raise InvalidRequestError("The photo must be 2 MB or smaller.", reason="too_large")
-        data = b""
-        async for chunk in request.stream():
-            data += chunk
-            if len(data) > MAX_AVATAR_BYTES:
-                raise InvalidRequestError("The photo must be 2 MB or smaller.", reason="too_large")
-        return UserOut.of(service.set_avatar(principal, data))
+        return UserOut.of(service.set_avatar(principal, await _read_avatar(request)))
 
     @router.get("/me/avatar")
     def get_avatar(principal: PrincipalDep, service: AuthServiceDep) -> Response:
@@ -453,10 +528,6 @@ def build_auth_router() -> APIRouter:
         return UserOut.of(
             service.confirm_email_change(principal, new_email=body.email, code=body.code)
         )
-
-    _add_second_factor_routes(router)
-    _add_session_routes(router)
-    return router
 
 
 def _add_second_factor_routes(router: APIRouter) -> None:

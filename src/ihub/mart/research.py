@@ -14,15 +14,16 @@ import io
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, LiteralString
 
 from ihub.mart._duckdb import MartUnavailableError
 from ihub.mart._duckdb import fetch as _fetch
+from ihub.mart._sql import compose, placeholders
 
 __all__ = ["MartUnavailableError"]  # re-exported: pages and tests import it from here
 
 #: Sources a publication can be found in, mapped to the ``fact_publication`` flag.
-SOURCE_FLAGS: dict[str, str] = {
+SOURCE_FLAGS: dict[str, LiteralString] = {
     "OpenAlex": "in_openalex",
     "Repository": "in_repository",
     "OJS": "in_ojs",
@@ -283,20 +284,21 @@ def filter_options(db_path: Path, max_venues: int = 500) -> FilterOptions:
     )
 
 
-def _publication_where(filters: PublicationFilter) -> tuple[str, list[Any]]:
+def _publication_where(filters: PublicationFilter) -> tuple[LiteralString, list[Any]]:
     """Build the WHERE clause and its parameters from ``filters`` (values never in the SQL)."""
-    clauses: list[str] = []
+    clauses: list[LiteralString] = []
     params: list[Any] = []
     if filters.years is not None:
         clauses.append("f.year_key BETWEEN ? AND ?")
         params += [filters.years.start, filters.years.end]
-    for column, values in (
+    listed: tuple[tuple[LiteralString, Collection[str] | None], ...] = (
         ("t.type_label", filters.types),
         ("f.oa_status", filters.oa_statuses),
         ("v.venue_name", filters.venues),
-    ):
+    )
+    for column, values in listed:
         if values:
-            clauses.append(f"{column} IN ({', '.join('?' for _ in values)})")
+            clauses.append(f"{column} IN ({placeholders(len(values))})")
             params += list(values)
     if filters.sources:
         unknown = [s for s in filters.sources if s not in SOURCE_FLAGS]
@@ -318,7 +320,7 @@ def _publication_where(filters: PublicationFilter) -> tuple[str, list[Any]]:
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
-_PUBLICATIONS_FROM = """
+_PUBLICATIONS_FROM: Final = """
     FROM marts.fact_publication AS f
     JOIN marts.dim_publication AS p USING (publication_key)
     JOIN marts.dim_venue AS v USING (venue_key)
@@ -353,12 +355,13 @@ def publication_breakdown(db_path: Path, filters: PublicationFilter) -> Publicat
         f"""
         SELECT t.type_label, count(*) AS n {_PUBLICATIONS_FROM} {where}
         GROUP BY t.type_label ORDER BY n DESC, t.type_label
-        """,  # noqa: S608
+        """,
         params,
     )
     sources = _fetch(
         db_path,
-        f"""
+        compose(
+            """
         SELECT s.source_system, s.source_name, count(m.publication_key) AS n
         FROM marts.dim_source_system AS s
         LEFT JOIN (
@@ -368,7 +371,10 @@ def publication_breakdown(db_path: Path, filters: PublicationFilter) -> Publicat
             {where}
         ) AS m USING (source_system_key)
         GROUP BY s.source_system, s.source_name ORDER BY s.source_name
-        """,  # noqa: S608
+        """,
+            _PUBLICATIONS_FROM=_PUBLICATIONS_FROM,
+            where=where,
+        ),
         params,
     )
     return PublicationBreakdown(
@@ -380,7 +386,7 @@ def publication_breakdown(db_path: Path, filters: PublicationFilter) -> Publicat
 def matching_keys(db_path: Path, filters: PublicationFilter) -> frozenset[str]:
     """Return the key of every publication matching ``filters`` (the same WHERE as the list)."""
     where, params = _publication_where(filters)
-    rows = _fetch(db_path, f"SELECT f.publication_key {_PUBLICATIONS_FROM} {where}", params)  # noqa: S608
+    rows = _fetch(db_path, f"SELECT f.publication_key {_PUBLICATIONS_FROM} {where}", params)
     return frozenset(str(key) for (key,) in rows)
 
 

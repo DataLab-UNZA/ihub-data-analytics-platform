@@ -29,7 +29,7 @@ No source code stays on the server: only Docker images, containers, the settings
 | `/var/lib/ihub/data` | `ihub.duckdb` (and `.previous`, `.release`) |
 | `/var/lib/ihub/private` | private files (staff roster, student extracts); mode 700 |
 | `/var/backups/ihub` | daily database dumps (root only) |
-| `/etc/ihub/api.env`, `web.env`, `postgres.env` | settings and secrets (root-owned, readable by the `ihub` group only) |
+| `/etc/ihub/api.env`, `web.env`, `postgres.env`, `owner.env` | settings and secrets (root-owned, readable by the `ihub` group only); `owner.env` holds the database owner's URL, used only by the `migrate` and `warehouse` jobs |
 
 Requirements: Ubuntu 22.04 or 24.04, 2 vCPUs, 4 GB of memory (the installer adds swap below that; the web build needs about 2 GB), 20 GB of disk.
 
@@ -69,7 +69,7 @@ sudo nano /etc/ihub/api.env
 cd /opt/ihub/stack && sudo -u ihub docker compose up -d --force-recreate api web
 ```
 
-Fill in the SMTP settings (the mailbox that sends sign-in codes). Keep `IHUB_REQUIRE_SIGN_IN` and `IHUB_REPORTING_ENABLED` the same in `api.env` and `web.env`. `IHUB_DATABASE_URL` is written by the installer; leave it as it is.
+Fill in the SMTP settings (the mailbox that sends sign-in codes). Keep `IHUB_REQUIRE_SIGN_IN` and `IHUB_REPORTING_ENABLED` the same in `api.env` and `web.env`. `IHUB_DATABASE_URL` is written by the installer; leave it as it is. It uses the API's own login, `ihub_app`, which can read and change the app's rows but cannot create, alter or drop tables ([ADR-032](decisions/ADR-032-least-privilege-for-data.md)). The owner's URL is in `owner.env`.
 
 ## 4. Browsing the data with DBeaver
 
@@ -156,6 +156,7 @@ The `GCP_*` and `IHUB_*` variables and secrets still in GitHub, and its `product
 - **API:** two worker processes. Beyond 64 requests at once, each worker answers 503 at once instead of queuing.
 - **The app's own limits** ([ADR-030](decisions/ADR-030-rate-limits-and-lockout-in-the-app.md)): sign-in, token refresh, exports and Explore queries are also limited inside the API, per address or per signed-in session. The counters are in PostgreSQL (schema `security`). An address that enters 10 wrong codes in a day is locked for at least 30 minutes; it is told by email, and Administration → Audit shows a `sign_in_locked` event. Refused calls are logged by the API as `security event rate_limited` (`dc logs api | grep "security event"`).
 - **Two-step sign-in** ([ADR-031](decisions/ADR-031-two-step-sign-in.md)): administrators, executives and unit heads need an authenticator app for users, student records, named staff and reporting oversight. After the first deploy with it, each of them opens **My account → Two-step sign-in**, scans the QR code and saves the recovery codes. A lost phone: a recovery code, or another administrator's **Reset** on Users & roles. `IHUB_REQUIRE_SECOND_FACTOR=false` in `api.env` switches the requirement off. Rotating `IHUB_AUTH_SECRET` makes everyone set the app up again.
+- **Least privilege for data** ([ADR-032](decisions/ADR-032-least-privilege-for-data.md)): every deploy first runs the `migrate` job as the database owner. It creates the tables and the API's login `ihub_app` and resets its grants (lines starting `migrate:` in the deploy log). The API cannot create, alter or drop tables, change the audit logs or read the mart copy. A server installed before this change keeps the owner's login for the API until `sudo ./install.sh` is run once more, which then moves `api.env` to `ihub_app`. Needs Compose 2.24 or later.
 - **Browser protections** (M4, ADR-028): every page carries a Content-Security-Policy with a fresh script nonce, refuses to be framed, and sends the other security headers; the web app sets them, so they hold on any host, and Nginx sends its own copy of the four it shares so none appears twice. Forms and BFF writes are refused with 403 unless the browser shows they came from this site. Design previews (`/`, `/foundations`, the overview state previews and "no matches") answer 404 unless `IHUB_SHOW_PREVIEWS=true`. Check: `curl -sI https://102-210-96-160.sslip.io/login | grep -i content-security-policy`.
 
 ## Everyday commands

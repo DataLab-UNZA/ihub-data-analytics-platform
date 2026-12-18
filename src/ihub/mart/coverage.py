@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ihub.mart._duckdb import fetch
+from ihub.mart._sql import compose
 from ihub.mart.research import PublicationRow, YearRange
 
 
@@ -146,6 +147,7 @@ def missing_publications(
     in_source: str,
     missing_from: str,
     years: YearRange,
+    *,
     limit: int | None = 100,
     offset: int = 0,
 ) -> list[PublicationRow]:
@@ -166,7 +168,8 @@ def missing_publications(
         params += [limit, offset]
     rows = fetch(
         db_path,
-        f"""
+        compose(
+            """
         SELECT
             p.title, f.year_key, t.type_label, v.venue_name, f.oa_status,
             f.cited_by_count, f.n_authors,
@@ -188,6 +191,9 @@ def missing_publications(
         ORDER BY f.year_key DESC, f.cited_by_count DESC, p.title, p.publication_key
         {paging}
         """,
+            _GAP_FROM=_GAP_FROM,
+            paging=paging,
+        ),
         params,
     )
     return [
