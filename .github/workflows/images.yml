@@ -129,7 +129,10 @@ jobs:
         id: push
         run: |
           docker push --quiet "$IMAGE:$GITHUB_SHA"
-          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")"
+          # The digest the registry gave this repository (an image can list others too).
+          digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            "$IMAGE:$GITHUB_SHA")"
+          digest="$(grep -m1 "^$IMAGE@" <<<"$digest" || true)"
           digest="${digest#*@}"
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for $IMAGE" >&2; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"

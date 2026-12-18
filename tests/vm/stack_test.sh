@@ -240,7 +240,10 @@ publish() { # publish <commit> [key]: the running images as <commit>, signed wit
   for image in ihub-api ihub-web; do
     docker tag "$image:$sha_a" "$registry/$image:$1"
     docker push --quiet "$registry/$image:$1" >/dev/null
-    digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/$image:$1")
+    # The digest the test registry gave it: the image also lists others, such as its local name.
+    digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+      "$registry/$image:$1")
+    digest=$(grep -m1 "^$registry/$image@" <<<"$digest") || fail "no registry digest for $image"
     [[ -z ${2:-} ]] || COSIGN_PASSWORD='' cosign sign --yes --key "$work/$2.key" \
       --signing-config "$work/offline-signing.json" --allow-http-registry=true "$digest" \
       >"$work/sign.log" 2>&1 || { cat "$work/sign.log" >&2; fail "cosign could not sign $image"; }
