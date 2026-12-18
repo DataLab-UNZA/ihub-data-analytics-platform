@@ -199,10 +199,13 @@ def test_with_an_app_the_first_step_gives_a_ticket_and_the_code_gives_tokens(h: 
 
 def test_a_code_cannot_be_used_twice(h: Harness) -> None:
     secret, _, _ = enrol(h)
+    # Both first steps come before the code, as each moves the clock 31 s: the code is then used
+    # and reused at one instant, so only the replay check can refuse it the second time.
+    first, second = first_step(h).ticket, first_step(h).ticket
     code = code_now(h, secret)
-    h.service.finish_second_step(ticket=first_step(h).ticket, code=code)
+    h.service.finish_second_step(ticket=first, code=code)
     with pytest.raises(InvalidCodeError):
-        h.service.finish_second_step(ticket=first_step(h).ticket, code=code)
+        h.service.finish_second_step(ticket=second, code=code)
 
 
 def test_each_recovery_code_works_once(h: Harness) -> None:
