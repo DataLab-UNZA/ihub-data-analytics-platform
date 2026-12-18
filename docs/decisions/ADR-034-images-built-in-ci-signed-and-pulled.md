@@ -23,7 +23,7 @@ Each deploy built both images on the server. Its slow disk made a deploy take ov
 3. **Building on the server stays as the fallback**, `ihub-deploy <commit> build`. It is used when the deploy is run by hand with **build** ticked, or when the server has no cosign yet (a server installed before this ADR, until `install.sh` runs again). Each such deploy shows a warning on the run's summary page.
 4. **`install.sh` installs cosign v3.1.7**, pinned by version and SHA-256, so a changed download is refused.
 5. **Base images are pinned by digest** (`python:3.12-slim@sha256:…`, `node:24-slim@sha256:…`, `ghcr.io/astral-sh/uv:0.11@sha256:…`). Dependabot moves the digests weekly, through a reviewed pull request. `Dockerfile.api` sets `UV_COMPILE_BYTECODE_TIMEOUT=600`, because compiling bytecode can pass uv's 60 s default on a slow disk.
-6. **The deploy job's time limit is back to 30 minutes**; a by-hand build may still take 6 hours.
+6. **The deploy job keeps GitHub's 6-hour limit.** A pull takes minutes, but until the packages are public and the server has cosign, every deploy builds on the server, which takes over an hour (a 30-minute limit cut the first deploy after this change off).
 7. **The stack test (`tests/vm/stack_test.sh`) proves the server side.** It uses a local registry and a test key in place of GitHub's registry and keyless signing. A pull is refused, with nothing changed, for an unsigned image, an image signed with another key and a missing image. An image signed with the trusted key is pulled by its digest and serves. `IHUB_TEST_COSIGN_KEY` switches the test key on; `ihub-deploy` never sets it.
 
 ## Consequences
