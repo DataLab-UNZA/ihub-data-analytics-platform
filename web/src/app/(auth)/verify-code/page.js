@@ -30,7 +30,7 @@ export default async function VerifyCodePage() {
       <form className="auth-form" action="/auth/email/verify" method="post">
         <p className="auth-form__email">{masked(pending.email)}</p>
         <FlashMessage />
-        <OtpInput />
+        <OtpInput autoSubmit />
         <Button className="mt-12" type="submit">
           Verify &amp; continue
         </Button>

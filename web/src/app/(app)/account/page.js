@@ -180,7 +180,7 @@ export default async function AccountPage() {
                   <p>
                     Enter the 6-digit code sent to <strong>{pendingEmail}</strong>.
                   </p>
-                  <OtpInput />
+                  <OtpInput autoSubmit />
                   <button className="btn" type="submit">
                     Confirm new email
                   </button>

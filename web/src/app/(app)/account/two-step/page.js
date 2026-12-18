@@ -52,7 +52,7 @@ export default async function TwoStepSetupPage() {
           </p>
           <form className="stack stack--md mt-24" action="/account-actions/two-step/confirm" method="post">
             <h2 className="card__title">2. Enter the 6-digit code the app shows</h2>
-            <OtpInput />
+            <OtpInput autoSubmit />
             <p>Every other browser you are signed in on is then signed out.</p>
             <button className="btn" type="submit">
               Turn on two-step sign-in

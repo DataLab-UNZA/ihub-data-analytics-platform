@@ -22,7 +22,7 @@ export default async function VerifyAppCodePage() {
     <AuthPage title="Two-step sign-in" lead="Enter the 6-digit code from your authenticator app." headClassName="mb-20" tall>
       <form className="auth-form" action="/auth/second-step" method="post">
         <FlashMessage />
-        <OtpInput />
+        <OtpInput autoSubmit />
         <Button className="mt-12" type="submit">
           Verify &amp; continue
         </Button>
