@@ -215,7 +215,13 @@ It does these things:
 - sets `IHUB_PUBLIC_URL=https://<name>` in `/etc/ihub/api.env` and restarts the API and web app;
 - installs `ihub-cert.timer`, which renews twice a day when under 30 days are left and reloads Nginx.
 
-Then add `https://<name>/auth/google/callback` to the OAuth client's redirect URIs in Google Cloud Console, so Google sign-in works.
+Then turn on Google sign-in:
+
+1. In Google Cloud Console (APIs & Services → Credentials → the OAuth client), add `https://<name>/auth/google/callback` to the authorised redirect URIs.
+2. In GitHub (repository → Settings → Secrets and variables → Actions), set the variable `IHUB_GOOGLE_CLIENT_ID` and the secret `IHUB_GOOGLE_CLIENT_SECRET`. Put the secret in the repository or in the `production-vm` environment, which the deploy job uses.
+3. Run **Deploy to VM** (or merge anything). Each deploy sends the two values with the release, and the API reads them from the stack's `google.env` (mode 600), in place of any in `/etc/ihub/api.env`. The deploy log says "Google sign-in settings from GitHub" and never prints them. The sign-in page then shows **Sign in with Google**.
+
+Google sends people back only to an HTTPS address it knows, so the button works once the certificate is issued and `IHUB_PUBLIC_URL` is the `https://` address (`ihub-cert issue` sets it). To stop offering Google, delete the two GitHub values and deploy again.
 
 - `sudo ihub-cert status` shows the name and the expiry date.
 - `sudo ihub-cert renew` renews by hand.

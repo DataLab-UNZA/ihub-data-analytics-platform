@@ -62,9 +62,19 @@ cleanup() {
 trap cleanup EXIT
 
 # The working tree, as git would archive it (tracked and new files, without ignored ones).
+# The source as Deploy to VM sends it; with GOOGLE_ENV set, plus that Google sign-in file.
 bundle() {
-  (cd "$repo" && git ls-files -z --cached --others --exclude-standard |
-    tar --null --ignore-failed-read -T - --transform 's,^,src/,' -czf - 2>/dev/null)
+  local google
+  google=$(mktemp -d)
+  if [[ -n ${GOOGLE_ENV:-} ]]; then
+    mkdir "$google/.deploy" && printf '%s\n' "$GOOGLE_ENV" >"$google/.deploy/google.env"
+  fi
+  {
+    (cd "$repo" && git ls-files -z --cached --others --exclude-standard)
+    [[ -z ${GOOGLE_ENV:-} ]] || printf '%s\0' "$google/.deploy/google.env"
+  } | tar -C "$repo" --null --ignore-failed-read --transform "s,^${google#/}/,," \
+    --transform 's,^,src/,' -czf - -T - 2>/dev/null
+  rm -rf "$google"
 }
 deploy() { bundle | TMPDIR=$SRC_TMP "$repo/deploy/vm/ihub-deploy" "$@"; }
 running_tag() { compose ps --format '{{.Image}}' api | sed 's/^ihub-api://'; }
@@ -264,13 +274,30 @@ for refused in "$sha_d" "$sha_e" "$(printf 'f%.0s' {1..40})"; do
   [[ $(running_tag) == "$sha_a" ]] || fail "a refused release changed what is running"
 done
 pass "an unsigned, wrongly signed or missing release is refused and nothing changes"
-pulled "$sha_c" pull | tee "$work/pulled.log"
+# Google sign-in's settings travel with the release (Deploy to VM): only the two names.
+if GOOGLE_ENV='IHUB_SMTP_HOST=evil.example' pulled "$sha_c" >"$work/refused.log" 2>&1; then
+  fail "a release carrying settings other than Google's was deployed"
+fi
+grep -q "Google sign-in settings sent with the release are malformed" "$work/refused.log" ||
+  fail "the refusal of a malformed Google file does not say why: $(tail -n 3 "$work/refused.log")"
+[[ $(running_tag) == "$sha_a" ]] || fail "a release with a malformed Google file changed what is running"
+pass "a release whose Google sign-in file holds anything else is refused and nothing changes"
+google_secret=GOCSPX-stack-test-secret
+GOOGLE_ENV=$'IHUB_GOOGLE_CLIENT_ID=stack-test.apps.googleusercontent.com\nIHUB_GOOGLE_CLIENT_SECRET='"$google_secret" \
+  pulled "$sha_c" pull | tee "$work/pulled.log"
 grep -q "ihub-api:${sha_c:0:12} (sha256:.*, signed)" "$work/pulled.log" || fail "the deploy did not say it pulled a signed image"
 ! grep -q "Building images" "$work/pulled.log" || fail "a pull deploy built images"
 [[ $(running_tag) == "$sha_c" ]] || fail "the signed release is not the one running"
 curl -fsS "$BASE/healthz" >/dev/null || fail "the pulled release is not serving"
 [[ -z $(ls -A "$SRC_TMP") ]] || fail "the pull deploy left source code behind"
 pass "a release signed with the trusted key is pulled by its signed digest and serves"
+[[ $(compose exec -T api printenv IHUB_GOOGLE_CLIENT_ID) == stack-test.apps.googleusercontent.com ]] ||
+  fail "the API did not get the Google client ID sent with the release"
+[[ $(stat -c %a "$IHUB_STACK_DIR/google.env") == 600 ]] || fail "the Google settings file is readable by others"
+! grep -q "$google_secret" "$work/pulled.log" || fail "the deploy printed the Google client secret"
+login_page=$(curl -fsS "$BASE/login") || fail "the sign-in page does not answer"
+grep -q "Sign in with Google" <<<"$login_page" || fail "the sign-in page does not offer Google"
+pass "Google sign-in's settings sent with a release reach the API (mode 600, never printed) and the sign-in page offers Google"
 
 # --- 7. GitHub's data refresh -----------------------------------------------------------------
 if "$repo/deploy/vm/ihub-deploy" "rm -rf /" </dev/null >/dev/null 2>&1; then

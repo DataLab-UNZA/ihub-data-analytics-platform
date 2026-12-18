@@ -157,6 +157,18 @@ IHUB_HTTP_PORT=$HTTP_PORT
 IHUB_HTTPS_PORT=$HTTPS_PORT
 IHUB_PG_PORT=$PG_PORT
 ENV
+# Google sign-in's client ID and secret, when Deploy to VM sent them from GitHub with the
+# source: only these two names, with plain values, so nothing else can be set this way. They
+# stay with this release's configuration (mode 600) and are never printed.
+google=$SRC/.deploy/google.env
+if [[ -f $google ]]; then
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^IHUB_GOOGLE_CLIENT_(ID|SECRET)=[A-Za-z0-9._-]+$ ]] ||
+      die "the Google sign-in settings sent with the release are malformed; nothing was changed"
+  done <"$google"
+  install -m 600 "$google" "$staged/google.env"
+  note "Google sign-in settings from GitHub"
+fi
 docker compose --project-name "$PROJECT" --project-directory "$staged" -f "$staged/compose.yaml" config --quiet ||
   die "the new compose.yaml is not valid; nothing was changed"
 

@@ -9,10 +9,14 @@
 # VM_HOST is set.
 #
 # Settings (repository → Settings → Secrets and variables → Actions):
-#   variables: VM_HOST (server IP or domain), VM_SSH_PORT (e.g. 4422), VM_PUBLIC_URL (optional)
+#   variables: VM_HOST (server IP or domain), VM_SSH_PORT (e.g. 4422), VM_PUBLIC_URL (optional),
+#              IHUB_GOOGLE_CLIENT_ID (optional, with the secret below: Google sign-in)
 #   secrets:   VM_SSH_KEY (the deploy key's private half; its public half was given to
 #              install.sh --deploy-key)
 #              VM_SSH_KNOWN_HOSTS (output of: ssh-keyscan -p <port> <host>)
+#              IHUB_GOOGLE_CLIENT_SECRET (optional): when both Google values are set, every
+#              deploy gives them to the server's API, so Google sign-in is offered there
+#              (it also needs HTTPS and the redirect address; docs/DEPLOYMENT.md)
 name: Deploy to VM
 
 on:
@@ -110,6 +114,8 @@ jobs:
         env:
           HOST: ${{ vars.VM_HOST }}
           PORT: ${{ vars.VM_SSH_PORT || '22' }}
+          GOOGLE_CLIENT_ID: ${{ vars.IHUB_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.IHUB_GOOGLE_CLIENT_SECRET }}
         run: |
           sha="$(git rev-parse HEAD)"
           # The commit's source goes in as a .tar.gz (the stack's configuration comes from it);
@@ -118,9 +124,23 @@ jobs:
           # can run. A pull is the default, so the commit alone is sent for it.
           command="$sha"
           if [ "$IMAGES" = build ]; then command="$sha build"; fi
-          git archive --format=tar --prefix=src/ "$sha" | gzip -9 |
+          bundle="$RUNNER_TEMP/bundle.tar"
+          git archive --format=tar --prefix=src/ "$sha" > "$bundle"
+          # Google sign-in's settings travel with the source, in a file only the deploy reads
+          # (deploy.sh); it is never printed, and the server deletes the source afterwards.
+          if [ -n "$GOOGLE_CLIENT_ID" ] && [ -n "$GOOGLE_CLIENT_SECRET" ]; then
+            install -d -m 700 "$RUNNER_TEMP/google/.deploy"
+            (umask 077 && printf 'IHUB_GOOGLE_CLIENT_ID=%s\nIHUB_GOOGLE_CLIENT_SECRET=%s\n' \
+              "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET" > "$RUNNER_TEMP/google/.deploy/google.env")
+            tar --append -f "$bundle" -C "$RUNNER_TEMP/google" --transform 's,^,src/,' \
+              --owner=0 --group=0 --mode=600 .deploy/google.env
+            rm -rf "$RUNNER_TEMP/google"
+            echo "Google sign-in settings sent with the release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          gzip -9 < "$bundle" |
             ssh -i ~/.ssh/id_vm -p "$PORT" -o StrictHostKeyChecking=yes -o BatchMode=yes \
               -o ServerAliveInterval=30 "ihub@$HOST" "$command"
+          rm -f "$bundle"
           echo "Deployed \`$sha\` to the VM (images: $IMAGES)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check the site answers

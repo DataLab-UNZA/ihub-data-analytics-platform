@@ -56,7 +56,12 @@ services:
   api:
     <<: *hardening
     image: ihub-api:${IHUB_TAG:?}
-    env_file: ["${IHUB_CONF_DIR:?}/api.env"]
+    env_file:
+      - ${IHUB_CONF_DIR:?}/api.env
+      # Google sign-in's client ID and secret, when Deploy to VM sends them from GitHub
+      # (deploy.sh); they take the place of any in api.env.
+      - path: google.env
+        required: false
     environment:
       IHUB_DUCKDB_PATH: /app/data/ihub.duckdb
       IHUB_STAFF_ROSTER_PATH: /app/private/staff_roster.csv
