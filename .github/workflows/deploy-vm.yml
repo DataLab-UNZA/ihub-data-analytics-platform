@@ -58,10 +58,11 @@ jobs:
     env:
       REF: ${{ inputs.ref || github.event.workflow_run.head_sha || github.sha }}
       IMAGES: ${{ inputs.build && 'build' || 'pull' }}
-    # Pulling signed images takes minutes. Building on the server's slow disk can take well
-    # over an hour, so a run that builds may use GitHub's maximum (6 hours); a deploy cut off
-    # part-way leaves the old release running.
-    timeout-minutes: ${{ inputs.build && 360 || 30 }}
+    # Pulling signed images takes minutes, but a pull deploy builds on the server instead while
+    # it has no cosign or the image packages are not yet public (ADR-034), and building on its
+    # slow disk can take well over an hour. Every run may therefore use GitHub's maximum
+    # (6 hours); a deploy cut off part-way leaves the old release running.
+    timeout-minutes: 360
     steps:
       - name: Check the commit name
         run: |

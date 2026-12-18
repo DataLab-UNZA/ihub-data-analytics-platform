@@ -32,7 +32,7 @@ The work that takes iHub from a working prototype to a production service: the g
 
 ## Hotfixes between modules
 
-- **Deploy time limit (December 2026):** the "Deploy to VM" job may now run for GitHub's maximum of 6 hours instead of 45 minutes, because building the images on the server's slow disk can take longer than 45 minutes. M8 brought it back down to 30 minutes, except for a deploy that builds on the server by hand.
+- **Deploy time limit (December 2026):** the "Deploy to VM" job may now run for GitHub's maximum of 6 hours instead of 45 minutes, because building the images on the server's slow disk can take longer than 45 minutes. M8 keeps it: until the image packages are public and the server has cosign, deploys still build on the server.
 
 ## If the work stops part-way
 
