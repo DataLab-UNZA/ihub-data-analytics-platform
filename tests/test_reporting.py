@@ -44,7 +44,7 @@ from ihub.reporting.models import (
     UnitRole,
 )
 from ihub.reporting.report import build_report
-from ihub.reporting.service import DuplicateActivityError, ReportingService
+from ihub.reporting.service import DuplicateActivityError, ReportingService, ResearchLookups
 from ihub.reporting.sqlite_store import SqliteReportingStore
 from ihub.reporting.store import EntryQuery, ReportingStore
 from ihub.reporting.suggestions import Suggestion, mart_publication_finder, same_person
@@ -320,13 +320,15 @@ def test_the_author_can_withdraw_a_submitted_record_until_it_is_reviewed(world: 
         world.service.withdraw(world.author, sent.entry_id, version=sent.version - 1)
 
     back = world.service.withdraw(world.author, sent.entry_id, version=sent.version)
-    assert back.status is EntryStatus.DRAFT and back.submitted_at is None
+    assert back.status is EntryStatus.DRAFT
+    assert back.submitted_at is None
     assert back.version == sent.version + 1
     with pytest.raises(NotFoundError):  # a draft is private again
         world.service.entry(world.head, sent.entry_id)
     event = world.service.audit(world.admin)[0]
     assert (event.action, event.actor_id) == ("WITHDRAW", "author")
-    assert event.before["status"] == "submitted" and event.after["status"] == "draft"
+    assert event.before["status"] == "submitted"
+    assert event.after["status"] == "draft"
 
     again = world.service.submit(world.author, sent.entry_id, version=back.version)
     assert again.status is EntryStatus.SUBMITTED  # and it can go round again
@@ -373,12 +375,14 @@ def test_return_with_a_note_then_resubmit_and_approve(world: World) -> None:
     back = world.service.review(
         world.head, entry.entry_id, version=entry.version, approve=False, note="Add the DOI"
     )
-    assert back.status is EntryStatus.RETURNED and back.review_note == "Add the DOI"
+    assert back.status is EntryStatus.RETURNED
+    assert back.review_note == "Add the DOI"
     fixed = world.service.update(world.author, back.entry_id, version=back.version, data=PAPER)
     again = world.service.submit(world.author, fixed.entry_id, version=fixed.version)
     assert again.review_note is None
     done = world.service.review(world.dean, again.entry_id, version=again.version, approve=True)
-    assert done.status is EntryStatus.APPROVED and done.reviewed_by == "dean"
+    assert done.status is EntryStatus.APPROVED
+    assert done.reviewed_by == "dean"
 
 
 def test_who_may_review(world: World) -> None:
@@ -650,7 +654,8 @@ def test_a_switched_off_deployment_says_so(insights_db: Path, tmp_path: Path) ->
     )
     client.headers["Authorization"] = f"Bearer {h.sign_in_by_email(ADMIN).access_token}"
     response = client.get("/api/reporting/me")
-    assert response.status_code == 503 and "not switched on" in response.json()["detail"]
+    assert response.status_code == 503
+    assert "not switched on" in response.json()["detail"]
 
 
 def test_the_workflow_over_the_api(api) -> None:
@@ -672,9 +677,11 @@ def test_the_workflow_over_the_api(api) -> None:
     created = staff.post("/api/reporting/entries", json=body)
     assert created.status_code == 201
     entry = created.json()
-    assert entry["mine"] is True and "author_id" not in entry
+    assert entry["mine"] is True
+    assert "author_id" not in entry
     again = staff.post("/api/reporting/entries", json=body)
-    assert again.status_code == 409 and again.json()["existing_entry_id"] == entry["entry_id"]
+    assert again.status_code == 409
+    assert again.json()["existing_entry_id"] == entry["entry_id"]
 
     path = f"/api/reporting/entries/{entry['entry_id']}"
     assert admin.get(path).status_code == 404  # still a private draft
@@ -684,7 +691,8 @@ def test_the_workflow_over_the_api(api) -> None:
     assert staff.delete(path, params={"version": 2}).status_code == 409  # withdraw it first
     assert admin.post(f"{path}/withdraw", json={"version": 2}).status_code in (403, 404)
     back = staff.post(f"{path}/withdraw", json={"version": 2})
-    assert back.status_code == 200 and back.json()["status"] == "draft"
+    assert back.status_code == 200
+    assert back.json()["status"] == "draft"
     assert admin.get(path).status_code == 404  # private again
     assert staff.post(f"{path}/withdraw", json={"version": 3}).status_code == 409
     assert staff.delete(path, params={"version": 3}).status_code == 204
@@ -732,7 +740,8 @@ def test_names_are_matched_cautiously(name: str, author: str, expected: bool) ->
 def test_suggestions_come_from_the_research_data(insights_db: Path) -> None:
     find = mart_publication_finder(lambda: insights_db)
     by_name = find("Alice Mwansa", 2020, "")
-    assert by_name and all(item.year == 2020 for item in by_name)
+    assert by_name
+    assert all(item.year == 2020 for item in by_name)
     assert find("Nobody At All", 2020, "") == []
     assert find(None, 2020, "") == []
     searched = find(None, 2020, by_name[0].title)
@@ -750,7 +759,7 @@ def test_suggestions_mark_what_the_department_already_reported(tmp_path: Path) -
         SqliteReportingStore(tmp_path / "s.sqlite"),
         lambda: [SCHOOL, CHEM, PHYS],
         lambda _: True,
-        find_publications=lambda name, year, search: [found, broken],
+        research=ResearchLookups(find_publications=lambda name, year, search: [found, broken]),
     )
     service.assign(
         person("admin", Role.ADMIN), Assignment("author", CHEM.unit_id, UnitRole.CONTRIBUTOR)
@@ -794,7 +803,8 @@ def test_the_api_limits_changes_but_not_reading(api) -> None:
     _, admin, _, staff_id = api
     body = {"user_id": staff_id, "unit_id": CHEM.unit_id, "role": "contributor"}
     codes = [admin.post("/api/reporting/assignments", json=body).status_code for _ in range(61)]
-    assert codes[:60] == [204] * 60 and codes[60] == 429
+    assert codes[:60] == [204] * 60
+    assert codes[60] == 429
     assert admin.get("/api/reporting/me").status_code == 200
 
 
@@ -884,7 +894,8 @@ def test_copying_keeps_to_the_rules(world: World) -> None:
         world.service.copy_previous(
             world.author, period=Q4, department_id=CHEM.unit_id, kind=EntryKind.STAFFING
         )
-    assert Period(2020, 1).previous() is None and Period(2027, 1).previous() == Period(2026, 4)
+    assert Period(2020, 1).previous() is None
+    assert Period(2027, 1).previous() == Period(2026, 4)
     world.service.set_period_status(
         world.dean, Period(2027, 1), SCHOOL.unit_id, PeriodStatus.LOCKED
     )
@@ -947,7 +958,8 @@ def test_only_approved_records_are_counted_and_compared(world: World) -> None:
     figures = summarise(world.service.quarter(world.dean, Q4))
     activity = {row["kind"]: (row["current"], row["previous"]) for row in figures["activity"]}
     assert activity["publication"] == (1, 1)
-    assert activity["collaboration"] == (0, 0) and activity["outreach"] == (0, 0)
+    assert activity["collaboration"] == (0, 0)
+    assert activity["outreach"] == (0, 0)
     assert figures["waiting"] == 1
 
 
@@ -961,12 +973,14 @@ def test_a_shared_activity_counts_once_for_the_school(world: World) -> None:
 
 def test_staffing_is_added_up_and_missing_is_not_zero(world: World) -> None:
     empty = summarise(world.service.quarter(world.dean, Q4))
-    assert empty["staffing"] is None and empty["departments"][0]["staffing"] is None
+    assert empty["staffing"] is None
+    assert empty["departments"][0]["staffing"] is None
     assert empty["attention"]["no_staffing"] == [CHEM.name, PHYS.name]
     numbers = {**STAFFING, "phd_students": 3, "masters_students": 13}
     _record(world, EntryKind.STAFFING, numbers)
     figures = summarise(world.service.quarter(world.dean, Q4))
-    assert figures["staffing"]["academic"] == 8 and figures["staffing"]["female"] == 4
+    assert figures["staffing"]["academic"] == 8
+    assert figures["staffing"]["female"] == 4
     assert figures["staffing"]["students_per_academic"] == 2.0
     assert figures["staffing"]["departments_reporting"] == 1
     assert figures["attention"]["no_staffing"] == [PHYS.name]
@@ -1009,7 +1023,8 @@ def test_the_figures_over_the_api(api) -> None:
     query = {"year": 2026, "quarter": 4}
     assert staff.get("/api/reporting/summary", params=query).status_code == 403
     body = admin.get("/api/reporting/summary", params=query).json()
-    assert body["previous"] == {"year": 2026, "quarter": 3} and body["staffing"] is None
+    assert body["previous"] == {"year": 2026, "quarter": 3}
+    assert body["staffing"] is None
 
 
 # --- report export (ADR-020) ---------------------------------------------------------------------
@@ -1041,12 +1056,15 @@ def test_the_word_report_has_every_part_and_only_approved_records(world: World) 
     text = _word_text(world.service.export(world.dean, Q4, "docx"))
     for part in "ABCEFGHIJ":
         assert f"Part {part}:" in text
-    assert "Part D:" not in text and "Part D of the university's form" in text  # said once
+    assert "Part D:" not in text
+    assert "Part D of the university's form" in text
     for expected in (PAPER["title"], "Late study", "All departments of the school"):
         assert expected in text
     assert "1 submitted record(s) still waiting" in text
-    assert "Waiting partner" not in text and "Private draft" not in text
-    assert "Not reported" in text and "NONE" in text  # physics sent nothing
+    assert "Waiting partner" not in text
+    assert "Private draft" not in text
+    assert "Not reported" in text
+    assert "NONE" in text
     assert "Designs and trade marks are not collected" in text
     assert "Ends 2026-06-30" in text  # a project with only an end date
 
@@ -1057,7 +1075,8 @@ def test_the_slides_hold_the_same_figures(world: World) -> None:
         _record(world, EntryKind.PLAN, {"description": f"Plan number {number}. " + "long " * 80})
     content = world.service.export(world.dean, Q4, "pptx")
     text = _slide_text(content)
-    assert "Staff and postgraduate students" in text and CHEM.name in text
+    assert "Staff and postgraduate students" in text
+    assert CHEM.name in text
     assert "Not reported" in text  # a department with no staffing return is not shown as zero
     assert all(f"Plan number {number}." in text for number in range(25))  # nothing cut off
     assert "Way forward (continued)" in text
@@ -1072,7 +1091,8 @@ def test_a_heads_report_covers_only_their_department_and_says_so(world: World) -
         department=PHYS,
     )
     text = _word_text(world.service.export(world.head, Q4, "docx"))
-    assert f"{CHEM.name} only" in text and "Chemistry only" in text
+    assert f"{CHEM.name} only" in text
+    assert "Chemistry only" in text
     assert "Physics only" not in text
     for who, department in ((world.author, None), (world.head, PHYS.unit_id)):
         with pytest.raises(PermissionDeniedError):
@@ -1105,7 +1125,8 @@ def test_exports_over_the_api(api) -> None:
     bad = admin.get("/api/reporting/export", params={**query, "format": "exe"})
     assert bad.status_code in (400, 422)
     response = admin.get("/api/reporting/export", params=query)
-    assert response.status_code == 200 and response.content[:2] == b"PK"
+    assert response.status_code == 200
+    assert response.content[:2] == b"PK"
     assert response.headers["content-disposition"] == (
         'attachment; filename="research-report-2026-Q4.docx"'
     )
@@ -1277,7 +1298,8 @@ def test_the_workbook_has_a_summary_then_a_sheet_for_each_part(world: World) -> 
     ]
     assert book["Part A"]["A1"].value == "Part A: Summary of current staffing levels"
     cells = [c for row in book["Part C"].iter_rows() for c in row if c.value == hostile]
-    assert cells and all(c.data_type == "s" for c in cells)  # text, never a formula
+    assert cells
+    assert all(c.data_type == "s" for c in cells)
     assert book["Part A"]["B3"].value == 1  # a whole number is a number
     assert book["Summary"]._images  # the charts sit beside their tables
 
@@ -1287,11 +1309,13 @@ def test_the_pdf_is_read_only_and_readable(world: World) -> None:
     content = world.service.export(world.dean, Q4, "pdf")
     assert content.startswith(b"%PDF")
     reader = PdfReader(io.BytesIO(content))
-    assert reader.is_encrypted and reader.decrypt("")  # opens without a password
+    assert reader.is_encrypted
+    assert reader.decrypt("")
     assert not reader.user_access_permissions & UserAccessPermissions.MODIFY
     assert reader.user_access_permissions & UserAccessPermissions.PRINT
     text = _pdf_text(content)
-    assert "Part A: Summary of current staffing levels" in text and "Part D:" not in text
+    assert "Part A: Summary of current staffing levels" in text
+    assert "Part D:" not in text
 
 
 def test_the_slides_follow_the_research_board_presentation(world: World) -> None:
@@ -1337,8 +1361,10 @@ def test_each_chart_is_drawn_and_the_radar_shares_one_scale(world: World) -> Non
     ]
     for chart in report.charts:
         assert charts.render(chart).startswith(b"\x89PNG")
-    assert charts._nice_ceiling(0) == 1 and charts._nice_ceiling(7) == 10
-    assert charts._nice_ceiling(12) == 20 and charts._nice_ceiling(50) == 50
+    assert charts._nice_ceiling(0) == 1
+    assert charts._nice_ceiling(7) == 10
+    assert charts._nice_ceiling(12) == 20
+    assert charts._nice_ceiling(50) == 50
 
 
 def test_an_empty_quarter_still_exports_without_charts_it_cannot_draw(world: World) -> None:
@@ -1355,12 +1381,13 @@ def test_staff_are_counted_as_female_and_male(world: World) -> None:
     assert [s.name for s in report.charts[1].series] == ["Female", "Male"]
     for name, read in READERS.items():
         text = read(world.service.export(world.dean, Q4, name))
-        assert "Female" in text and "Male" in text, name
+        assert "Female" in text, name
+        assert "Male" in text, name
         assert not re.search(r"\b(Women|Men|women|men)\b", text), name
 
 
 def test_equipment_is_no_longer_collected(world: World, api) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="is not a valid EntryKind"):
         world.create(kind=EntryKind("equipment"), data={})
     _, admin, _, _ = api
     body = {
@@ -1372,7 +1399,8 @@ def test_equipment_is_no_longer_collected(world: World, api) -> None:
     }
     assert admin.post("/api/reporting/entries", json=body).status_code == 422
     figures = admin.get("/api/reporting/summary", params={"year": 2026, "quarter": 4}).json()
-    assert "equipment" not in figures and "equipment_down" not in figures["attention"]
+    assert "equipment" not in figures
+    assert "equipment_down" not in figures["attention"]
 
 
 @sqlite_only

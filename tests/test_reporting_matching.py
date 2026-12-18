@@ -21,7 +21,7 @@ from ihub.auth.models import Principal
 from ihub.auth.rbac import Role
 from ihub.reporting.matching import MartPublicationIndex, MatchQuery, surname
 from ihub.reporting.models import Assignment, EntryKind, Period, Unit, UnitRole
-from ihub.reporting.service import ReportingService
+from ihub.reporting.service import ReportingService, ResearchLookups
 from tests import store_backends
 from tests.auth_helpers import ADMIN as STAFF_ADMIN
 from tests.auth_helpers import STAFF as STAFF_EMAIL
@@ -178,7 +178,8 @@ def test_titles_match_by_the_pipeline_rules(
 )
 def test_nothing_is_offered_without_a_close_match(match_db: Path, query: MatchQuery) -> None:
     result = index(match_db).match(query)
-    assert result.available and result.candidates == []
+    assert result.available
+    assert result.candidates == []
 
 
 def test_a_source_with_no_records_is_named_as_not_searched(match_db: Path, tmp_path: Path) -> None:
@@ -212,7 +213,7 @@ def make_service(tmp_path: Path, db: Path | None) -> ReportingService:
         store_backends.reporting_store(tmp_path),
         lambda: [SCHOOL, CHEM],
         lambda _: True,
-        index=index(db) if db else None,
+        research=ResearchLookups(index=index(db)) if db else None,
     )
     for who, role in ((AUTHOR, UnitRole.CONTRIBUTOR), (COLLEAGUE, UnitRole.CONTRIBUTOR)):
         service.assign(ADMIN, Assignment(who.user_id, CHEM.unit_id, role))
@@ -411,7 +412,7 @@ def api(match_db: Path, tmp_path: Path):
         store_backends.reporting_store(tmp_path / "api"),
         lambda: [SCHOOL, CHEM],
         lambda _: True,
-        index=index(match_db),
+        research=ResearchLookups(index=index(match_db)),
     )
     app = create_app(
         lambda: match_db,
@@ -441,10 +442,12 @@ def test_matches_over_the_api(api) -> None:
     found = staff.get(path, params=wanted)
     assert found.status_code == 200
     body = found.json()
-    assert body["available"] and body["possible_duplicates"] == []
+    assert body["available"]
+    assert body["possible_duplicates"] == []
     assert len(body["searched"]) == 4
     [candidate] = body["candidates"]
-    assert candidate["basis"] == "doi" and candidate["existing_entry_id"] is None
+    assert candidate["basis"] == "doi"
+    assert candidate["existing_entry_id"] is None
     assert {r["source_record_id"] for r in candidate["records"]} == {
         "W2",
         "oai:rims:1/2",

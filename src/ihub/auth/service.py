@@ -40,7 +40,7 @@ from ihub.auth.models import (
     UserStatus,
 )
 from ihub.auth.notices import AccountNotices
-from ihub.auth.profile import clean_name, clean_phone, image_type
+from ihub.auth.profile import AVATAR_TYPE, clean_name, clean_phone, reencode_avatar
 from ihub.auth.rbac import (
     DEFAULT_ROLE,
     SECOND_FACTOR_PERMISSIONS,
@@ -395,12 +395,12 @@ class AuthService:
         return updated
 
     def set_avatar(self, principal: Principal, data: bytes) -> User:
-        """Store your profile photo (PNG, JPEG or WebP, at most 2 MB)."""
+        """Store your profile photo (PNG, JPEG or WebP, at most 2 MB), drawn again as WebP."""
         user = self.current_user(principal)
-        content_type = image_type(data)
+        clean = reencode_avatar(data)
         now = self._clock()
         self._store.avatars.put(
-            user.user_id, Avatar(content_type=content_type, data=data, updated_at=now)
+            user.user_id, Avatar(content_type=AVATAR_TYPE, data=clean, updated_at=now)
         )
         updated = replace(user, avatar_updated_at=now)
         self._store.users.update(updated)
@@ -415,12 +415,25 @@ class AuthService:
         return updated
 
     def avatar(self, principal: Principal) -> Avatar:
-        """Your profile photo."""
+        """Your profile photo.
+
+        A photo stored before photos were drawn again (ADR-033) is drawn again the first time it
+        is asked for; one that cannot be is deleted rather than served.
+        """
         user = self.current_user(principal)
         avatar = self._store.avatars.get(user.user_id)
         if avatar is None:
             raise NotFoundError("No profile photo.")
-        return avatar
+        if avatar.content_type == AVATAR_TYPE:
+            return avatar
+        try:
+            clean = replace(avatar, content_type=AVATAR_TYPE, data=reencode_avatar(avatar.data))
+        except InvalidRequestError:
+            self._store.avatars.delete(user.user_id)
+            self._store.users.update(replace(user, avatar_updated_at=None))
+            raise NotFoundError("No profile photo.") from None
+        self._store.avatars.put(user.user_id, clean)
+        return clean
 
     def request_email_change(self, principal: Principal, new_email: str) -> EmailCodeSent:
         """Send a code to the new address; the change happens only when it is confirmed."""

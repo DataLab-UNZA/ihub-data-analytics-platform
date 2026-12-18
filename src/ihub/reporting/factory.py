@@ -9,7 +9,8 @@ from ihub.auth.service import AuthService
 from ihub.mart import org_units
 from ihub.reporting.matching import MartPublicationIndex
 from ihub.reporting.models import Unit
-from ihub.reporting.service import ReportingService, UnitDirectory
+from ihub.reporting.pdf_sandbox import SandboxedPdfExtractor
+from ihub.reporting.service import ReportingService, ResearchLookups, UnitDirectory
 from ihub.reporting.suggestions import mart_author_finder, mart_publication_finder
 from ihub.settings import Settings
 from ihub.storage import reporting_store
@@ -46,7 +47,10 @@ def build_reporting_service(
         mart_units(database_path, settings.ihub_reporting_school),
         lambda user_id: auth_service().find_user(user_id) is not None,
         name_of=name_of,
-        find_publications=mart_publication_finder(database_path),
-        find_authors=mart_author_finder(database_path),
-        index=MartPublicationIndex(database_path),
+        research=ResearchLookups(
+            find_publications=mart_publication_finder(database_path),
+            find_authors=mart_author_finder(database_path),
+            index=MartPublicationIndex(database_path),
+        ),
+        read_pdf=SandboxedPdfExtractor(),
     )

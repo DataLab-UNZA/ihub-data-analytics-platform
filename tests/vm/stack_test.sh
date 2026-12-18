@@ -175,6 +175,22 @@ if app_login "SELECT count(*) FROM marts.fact_publication" >/dev/null 2>&1; then
 fi
 pass "the research mart loads into PostgreSQL (as the owner) and the reader can query it"
 
+# --- 4b. Uploads are read safely inside the API container (ADR-033) ----------------------------
+# The PDF sandbox must start its child process in the read-only, non-root, capability-free
+# container, and photos must come out as WebP.
+uploads=$(compose exec -T api python -c "
+import io
+from PIL import Image
+from pypdf import PdfWriter
+from ihub.auth.profile import reencode_avatar
+from ihub.reporting.pdf_sandbox import SandboxedPdfExtractor
+pdf = io.BytesIO(); writer = PdfWriter(); writer.add_blank_page(100, 100); writer.write(pdf)
+photo = io.BytesIO(); Image.new('RGB', (900, 600)).save(photo, format='JPEG')
+print(SandboxedPdfExtractor()(pdf.getvalue()).pages, reencode_avatar(photo.getvalue())[8:12].decode())
+") || fail "the API container could not read an upload"
+[[ $uploads == "1 WEBP" ]] || fail "uploads in the API container: expected '1 WEBP', got '$uploads'"
+pass "the API container reads PDFs in its sandbox and draws photos again as WebP"
+
 # --- 5. Backup ------------------------------------------------------------------------------
 compose --profile jobs run --rm --no-TTY backup >/dev/null
 dump=$(find "$IHUB_BACKUP_DIR" -name 'ihub-*.dump' | head -n 1)

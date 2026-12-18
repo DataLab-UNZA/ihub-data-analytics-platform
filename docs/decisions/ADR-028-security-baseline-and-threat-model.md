@@ -40,7 +40,7 @@ Status: **Done** (built and tested), **Planned** (module named), **Outside the a
 | 17 | Cross-site scripting | React escapes output; no raw HTML rendering | CSP (M4); lint rules forbidding raw HTML and eval (`react/no-danger`, `eslint-plugin-no-unsanitized`, `eslint-plugin-security`), with no warnings allowed (M4) | Done (M4) |
 | 18 | Eavesdropping | PostgreSQL only on localhost and SSH tunnels | HTTPS (M2, M9) | VM: Done (M2); Planned (M9) |
 | 19 | Birthday attacks | SHA-256 and HMAC-SHA256 throughout; 256-bit keys | ruff `S324` forbids MD5 and SHA-1 (M0) | Done (M0) |
-| 20 | Malware | Uploads checked by type and size | Photos re-encoded, PDFs read in a sandboxed process (M7); image scanning (M8) | Planned (M7, M8) |
+| 20 | Malware | Uploads checked by type and size | Photos drawn again as WebP with metadata and appended data left behind and a 50-megapixel cap; PDFs read in a separate process with memory, CPU and time limits and no secrets (M7, [ADR-033](ADR-033-upload-safety.md)); image scanning (M8) | Uploads: Done (M7); Planned (M8) |
 
 ## Consequences
 

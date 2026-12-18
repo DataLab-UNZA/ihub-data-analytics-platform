@@ -11,7 +11,7 @@ Staff usually have the PDF of a publication they report. Typing its title, autho
 
 ## Decision
 
-1. **Read the PDF on iHub's own API, in memory.** `POST /api/reporting/pdf-details` takes the file as the raw request body. It reads the PDF with pypdf in a worker thread. The bytes are never written to disk, kept, logged or sent to any other service. They are dropped when the response is sent. Nothing is recorded in the reporting store or the audit log.
+1. **Read the PDF on iHub's own API, in memory.** `POST /api/reporting/pdf-details` takes the file as the raw request body. It reads the PDF with pypdf in a worker thread (since [ADR-033](ADR-033-upload-safety.md), in a separate process with memory, CPU and time limits). The bytes are never written to disk, kept, logged or sent to any other service. They are dropped when the response is sent. Nothing is recorded in the reporting store or the audit log.
 2. **Read only what is reliable.** It reads the XMP metadata (Dublin Core and PRISM: title, creators, DOI, journal, volume, issue, pages, cover date), the information dictionary (title and author) and the text of the first two pages (a DOI, and a "Published" or "Received" year). Values a word processor leaves behind, such as "Microsoft Word - draft.docx" or "anonymous", are dropped. A title is not guessed from page text.
 3. **Propose; staff decide.** Each value comes with where it was found. The form lists them with tick boxes. "Fill in the ticked values" fills only empty fields and never replaces anything typed. Nothing is saved or submitted by this step. A DOI filled in this way starts the research-data search of ADR-026, which can then fill the rest from the harvested record.
 4. **Check the file at each layer.**

@@ -10,6 +10,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from ihub.api.app import create_app
 from ihub.auth.errors import InvalidRequestError, PermissionDeniedError
@@ -19,7 +20,7 @@ from ihub.reporting import payloads
 from ihub.reporting.models import Assignment, EntryKind, EntryStatus, Period, Unit, UnitRole
 from ihub.reporting.payloads import TYPE_FIELDS, PublicationType
 from ihub.reporting.report import citation
-from ihub.reporting.service import ReportingService
+from ihub.reporting.service import ReportingService, ResearchLookups
 from ihub.reporting.suggestions import AuthorSuggestion, mart_author_finder
 from ihub.reporting.summary import PUBLICATION_LABELS
 from tests import store_backends
@@ -137,7 +138,8 @@ def test_details_of_another_kind_are_refused(service, kind: str, stray: dict) ->
 
 def test_blank_details_of_another_kind_are_not_an_error(service) -> None:
     saved = create(service, publication("book", journal="", volume="", isbn=None)).data
-    assert saved["journal"] == "" and saved["isbn"] is None
+    assert saved["journal"] == ""
+    assert saved["isbn"] is None
 
 
 def test_a_publication_saved_before_these_details_is_still_valid() -> None:
@@ -150,7 +152,8 @@ def test_a_publication_saved_before_these_details_is_still_valid() -> None:
         "citation": "",
     }
     parsed = payloads.parse(EntryKind.PUBLICATION, old)
-    assert parsed.authors == [] and parsed.journal == ""
+    assert parsed.authors == []
+    assert parsed.journal == ""
     assert payloads.dedupe_key(parsed) == "doi:10.1371/journal.pone.0352400"  # unchanged rule
 
 
@@ -183,7 +186,7 @@ def test_isbns_are_stored_as_digits(service, given: str, stored: str) -> None:
 )
 def test_bad_details_are_refused(bad: dict) -> None:
     kind = "book" if "isbn" in bad else "journal_article"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError):
         payloads.parse(EntryKind.PUBLICATION, publication(kind, **bad))
 
 
@@ -227,7 +230,8 @@ def test_the_details_go_through_review_unchanged(service) -> None:
     )
     submitted = service.submit(AUTHOR, entry.entry_id, version=entry.version)
     approved = service.review(HEAD, entry.entry_id, version=submitted.version, approve=True)
-    assert approved.status is EntryStatus.APPROVED and approved.data == entry.data
+    assert approved.status is EntryStatus.APPROVED
+    assert approved.data == entry.data
 
 
 def test_reports_still_build_a_citation(service) -> None:
@@ -309,7 +313,7 @@ def test_without_research_data_nothing_is_suggested_and_names_can_still_be_typed
         store_backends.reporting_store(tmp_path),
         lambda: [SCHOOL, CHEM],
         lambda _: True,
-        find_authors=find,
+        research=ResearchLookups(find_authors=find),
     )
     service.assign(ADMIN, Assignment(AUTHOR.user_id, CHEM.unit_id, UnitRole.CONTRIBUTOR))
     assert service.author_suggestions(AUTHOR, "mwansa") == []
@@ -350,7 +354,7 @@ def api(authors_db: Path, tmp_path: Path):
         store_backends.reporting_store(tmp_path / "api"),
         lambda: [SCHOOL, CHEM],
         lambda _: True,
-        find_authors=mart_author_finder(lambda: authors_db),
+        research=ResearchLookups(find_authors=mart_author_finder(lambda: authors_db)),
     )
     app = create_app(
         lambda: authors_db,
