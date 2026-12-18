@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Collection
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +31,7 @@ from ihub.auth.errors import (
     InvalidRequestError,
     NotFoundError,
     PermissionDeniedError,
+    RateLimitedError,
 )
 from ihub.auth.models import Principal
 from ihub.auth.rbac import Permission
@@ -60,7 +61,8 @@ from ihub.reporting.models import (
     Unit,
     UnitRole,
 )
-from ihub.reporting.pdf_details import PdfDetails, PdfUnreadableError, extract
+from ihub.reporting.pdf_details import PdfDetails, PdfUnreadableError
+from ihub.reporting.pdf_sandbox import PdfBusyError, PdfReading, SandboxedPdfExtractor
 from ihub.reporting.report import build_report
 from ihub.reporting.store import DuplicateEntryError, EntryQuery, ReportingStore
 from ihub.reporting.suggestions import AuthorFinder, AuthorSuggestion, PublicationFinder, Suggestion
@@ -68,6 +70,25 @@ from ihub.reporting.summary import Quarter
 
 #: Returns the units that report: the pilot school and its departments.
 UnitDirectory = Callable[[], list[Unit]]
+
+
+def _no_publications(name: str | None, year: int, search: str) -> list[Suggestion]:
+    return []
+
+
+def _no_authors(text: str) -> list[AuthorSuggestion]:
+    return []
+
+
+@dataclass(frozen=True)
+class ResearchLookups:
+    """What the service may look up in the harvested research data (all read-only)."""
+
+    find_publications: PublicationFinder = _no_publications
+    find_authors: AuthorFinder = _no_authors
+    index: PublicationIndex = field(default_factory=NoIndex)
+
+
 MAX_NOTE = 2000
 _WRITERS = {"docx": to_docx, "pdf": to_pdf, "xlsx": to_xlsx, "pptx": to_pptx}
 
@@ -115,29 +136,39 @@ def _validated(kind: EntryKind, data: dict[str, Any]) -> tuple[dict[str, Any], s
 
 
 class ReportingService:
+    """Quarterly reporting (ADR-019): records, their review, roles in units and the reports.
+
+    Every method takes the person from the verified token and decides what they may do.
+    Collaborators are injected, so the service never reaches the mart, the clock or the PDF
+    reader directly: ``read_pdf`` defaults to the sandbox of ADR-033.
+    """
+
     def __init__(
         self,
         store: ReportingStore,
         units: UnitDirectory,
         user_exists: Callable[[str], bool],
+        *,
         clock: Callable[[], datetime] = _now,
         name_of: Callable[[str], str | None] = lambda _: None,
-        find_publications: PublicationFinder = lambda name, year, search: [],
-        find_authors: AuthorFinder = lambda text: [],
-        index: PublicationIndex | None = None,
+        research: ResearchLookups | None = None,
+        read_pdf: PdfReading | None = None,
     ) -> None:
         self._store = store
         self._units = units
         self._user_exists = user_exists
         self._clock = clock
         self._name_of = name_of
-        self._find_publications = find_publications
-        self._find_authors = find_authors
-        self._index = index or NoIndex()
+        lookups = research or ResearchLookups()
+        self._find_publications = lookups.find_publications
+        self._find_authors = lookups.find_authors
+        self._index = lookups.index
+        self._read_pdf = read_pdf or SandboxedPdfExtractor()
 
     # units and roles -----------------------------------------------------------------------
 
     def units(self) -> list[Unit]:
+        """The units that report: the pilot school and its departments."""
         return self._units()
 
     def _unit(self, unit_id: str) -> Unit:
@@ -147,6 +178,7 @@ class ReportingService:
         raise InvalidRequestError("That department or school does not report here.", reason="unit")
 
     def assignments_of(self, principal: Principal) -> list[Assignment]:
+        """The person's own roles in reporting units."""
         return self._store.assignments_of(principal.user_id)
 
     def _held(self, principal: Principal, *roles: UnitRole) -> set[str]:
@@ -171,6 +203,7 @@ class ReportingService:
         action: str,
         entity_type: str,
         entity_id: str,
+        *,
         before: dict[str, Any] | None = None,
         after: dict[str, Any] | None = None,
     ) -> AuditEvent:
@@ -187,6 +220,7 @@ class ReportingService:
     # entries ---------------------------------------------------------------------------------
 
     def entry(self, principal: Principal, entry_id: str) -> Entry:
+        """One record, if the person may see it."""
         found = self._store.get_entry(entry_id)
         if found is None or not self._can_see(principal, found):
             raise NotFoundError("That record does not exist.")
@@ -201,6 +235,7 @@ class ReportingService:
         department_id: str | None = None,
         mine: bool = False,
     ) -> list[Entry]:
+        """The records the person may see, optionally of one quarter, status or department."""
         everything = principal.has(Permission.REPORTING_OVERVIEW)
         query = EntryQuery(
             mine_of=principal.user_id,
@@ -222,6 +257,7 @@ class ReportingService:
         kind: EntryKind,
         data: dict[str, Any],
     ) -> Entry:
+        """Save a new draft for a department the person reports for; audited."""
         self._require_may_enter(principal, department_id, kind)
         unit = self._unit(department_id)
         self._require_open(unit.school_id, period)
@@ -343,6 +379,7 @@ class ReportingService:
     def update(
         self, principal: Principal, entry_id: str, *, version: int, data: dict[str, Any]
     ) -> Entry:
+        """Change your own record, if nobody changed it since ``version``; audited."""
         old = self._mine_to_change(principal, entry_id)
         values, key = _validated(old.kind, data)
         values = self._checked_link(old.kind, values, old.data)
@@ -351,10 +388,13 @@ class ReportingService:
         new = replace(
             old, data=values, dedupe_key=key, version=old.version + 1, updated_at=self._clock()
         )
-        event = self._event(principal, "UPDATE", "entry", entry_id, _snapshot(old), _snapshot(new))
+        event = self._event(
+            principal, "UPDATE", "entry", entry_id, before=_snapshot(old), after=_snapshot(new)
+        )
         return self._save(old, new, version, event)
 
     def submit(self, principal: Principal, entry_id: str, *, version: int) -> Entry:
+        """Send a draft for approval by the head of department."""
         old = self._mine_to_change(principal, entry_id)
         now = self._clock()
         new = replace(
@@ -367,12 +407,15 @@ class ReportingService:
             review_note=None,
             version=old.version + 1,
         )
-        event = self._event(principal, "SUBMIT", "entry", entry_id, _snapshot(old), _snapshot(new))
+        event = self._event(
+            principal, "SUBMIT", "entry", entry_id, before=_snapshot(old), after=_snapshot(new)
+        )
         return self._save(old, new, version, event)
 
     def review(
         self, principal: Principal, entry_id: str, *, version: int, approve: bool, note: str = ""
     ) -> Entry:
+        """Approve a submitted record or return it with a note (head or dean); audited."""
         old = self.entry(principal, entry_id)
         if not self._reviews(principal, old):
             raise PermissionDeniedError("Only the head of the department or the dean can review.")
@@ -395,7 +438,9 @@ class ReportingService:
             version=old.version + 1,
         )
         action = "APPROVE" if approve else "REJECT"
-        event = self._event(principal, action, "entry", entry_id, _snapshot(old), _snapshot(new))
+        event = self._event(
+            principal, action, "entry", entry_id, before=_snapshot(old), after=_snapshot(new)
+        )
         return self._save(old, new, version, event)
 
     def withdraw(self, principal: Principal, entry_id: str, *, version: int) -> Entry:
@@ -418,7 +463,7 @@ class ReportingService:
             version=old.version + 1,
         )
         event = self._event(
-            principal, "WITHDRAW", "entry", entry_id, _snapshot(old), _snapshot(new)
+            principal, "WITHDRAW", "entry", entry_id, before=_snapshot(old), after=_snapshot(new)
         )
         return self._save(old, new, version, event)
 
@@ -493,8 +538,9 @@ class ReportingService:
     # the quarter as a whole ----------------------------------------------------------------------
 
     def _departments_to_view(self, principal: Principal) -> list[Unit]:
-        """The departments whose figures the person may see: all for the university's readers,
-        a dean's school, or the departments they head.
+        """The departments whose figures the person may see.
+
+        All of them for the university's readers, a dean's school, or the departments they head.
         """
         departments = [unit for unit in self._units() if unit.kind == "department"]
         if principal.has(Permission.REPORTING_OVERVIEW):
@@ -504,6 +550,7 @@ class ReportingService:
         return [u for u in departments if u.school_id in deans or u.unit_id in heads]
 
     def may_view_figures(self, principal: Principal) -> bool:
+        """Whether the person may see the dashboard's figures for at least one department."""
         return bool(self._departments_to_view(principal))
 
     def quarter(
@@ -540,8 +587,10 @@ class ReportingService:
         file_format: str,
         department_id: str | None = None,
     ) -> bytes:
-        """The quarter's report as a Word ("docx"), PDF ("pdf"), Excel ("xlsx") or slide
-        ("pptx") file, and record that it was taken. All four come from one ``build_report``.
+        """The quarter's report as a file, and a record that it was taken.
+
+        The format is Word ("docx"), PDF ("pdf"), Excel ("xlsx") or slides ("pptx"); all four
+        come from one ``build_report``.
         """
         writer = _WRITERS.get(file_format)
         if writer is None:
@@ -579,7 +628,8 @@ class ReportingService:
             raise PermissionDeniedError("You can only report for a department you belong to.")
         found = self._find_publications(self._name_of(principal.user_id), period.year, search[:200])
         results = []
-        for suggestion in found:
+        for found_one in found:
+            suggestion = found_one
             data = {
                 "title": suggestion.title,
                 "publication_type": suggestion.publication_type,
@@ -654,13 +704,18 @@ class ReportingService:
     def pdf_details(self, principal: Principal, data: bytes) -> PdfDetails:
         """Details read from a publication's PDF, proposed for staff to review (ADR-027).
 
-        Only staff who report may ask. The file is read in memory and not kept.
+        Only staff who report may ask. The file is read in a limited child process (ADR-033)
+        and not kept.
         """
         self._require_reporter(principal)
         try:
-            return extract(data)
+            return self._read_pdf(data)
         except PdfUnreadableError as error:
             raise InvalidRequestError(str(error), reason="pdf_unreadable") from None
+        except PdfBusyError:
+            raise RateLimitedError(
+                "Other PDFs are being read just now. Try again in a minute.", retry_after=30
+            ) from None
 
     def author_suggestions(self, principal: Principal, text: str) -> list[AuthorSuggestion]:
         """Authors in the research data whose name contains ``text``, for staff who report.
@@ -674,11 +729,13 @@ class ReportingService:
     # periods -------------------------------------------------------------------------------------
 
     def period_status(self, period: Period, school_id: str) -> PeriodStatus:
+        """Whether a school's quarter is open or locked."""
         return self._store.period_status(self._unit(school_id).school_id, period)
 
     def set_period_status(
         self, principal: Principal, period: Period, school_id: str, status: PeriodStatus
     ) -> None:
+        """Open or lock a school's quarter (reporting administration); audited."""
         unit = self._unit(school_id)
         if unit.kind != "school":
             raise InvalidRequestError("Quarters are locked for a school.", reason="unit")
@@ -694,8 +751,8 @@ class ReportingService:
             action,
             "period",
             f"{school_id}:{period.year}-Q{period.quarter}",
-            {"status": before.value},
-            {"status": status.value},
+            before={"status": before.value},
+            after={"status": status.value},
         )
         self._store.set_period_status(school_id, period, status, event)
 
@@ -707,10 +764,12 @@ class ReportingService:
             raise PermissionDeniedError("Only a reporting administrator can do this.")
 
     def all_assignments(self, principal: Principal) -> list[Assignment]:
+        """Everyone's reporting roles (reporting administration)."""
         self._require_admin(principal)
         return self._store.all_assignments()
 
     def assign(self, principal: Principal, assignment: Assignment) -> None:
+        """Give a person a role in a unit (reporting administration); audited."""
         self._require_admin(principal)
         unit = self._unit(assignment.unit_id)
         wanted = "school" if assignment.role is UnitRole.DEAN else "department"
@@ -724,6 +783,7 @@ class ReportingService:
         self._store.add_assignment(assignment, event)
 
     def unassign(self, principal: Principal, assignment: Assignment) -> None:
+        """Take a person's role in a unit away (reporting administration); audited."""
         self._require_admin(principal)
         event = self._event(
             principal, "UNASSIGN", "assignment", assignment.user_id, before=asdict(assignment)
@@ -732,5 +792,6 @@ class ReportingService:
             raise NotFoundError("That assignment does not exist.")
 
     def audit(self, principal: Principal, entity_id: str | None = None) -> list[AuditEvent]:
+        """The audit log, or one record's history (reporting administration)."""
         self._require_admin(principal)
         return self._store.events(entity_id)

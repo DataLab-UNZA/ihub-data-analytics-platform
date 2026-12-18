@@ -10,10 +10,11 @@ from ihub.auth.errors import ConflictError, InvalidCodeError, InvalidEmailError,
 from ihub.auth.profile import MAX_AVATAR_BYTES, clean_name, clean_phone, image_type
 from ihub.auth.sqlite_store import SqliteAuthStore
 from tests.auth_helpers import ADMIN, STAFF, Harness, make_harness
+from tests.image_samples import image
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
-WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 64
+PNG = image("PNG")
+JPEG = image("JPEG")
+WEBP = image("WEBP")
 
 
 @pytest.fixture
@@ -73,7 +74,8 @@ def test_photos_are_stored_replaced_and_removed(h: Harness) -> None:
     assert h.service.set_avatar(me, PNG).avatar_updated_at is not None
     h.service.set_avatar(me, JPEG)
     avatar = h.service.avatar(me)
-    assert (avatar.content_type, avatar.data) == ("image/jpeg", JPEG)
+    assert avatar.content_type == "image/webp"
+    assert avatar.data.startswith(b"RIFF")
     assert h.service.remove_avatar(me).avatar_updated_at is None
     with pytest.raises(Exception, match="No profile photo"):
         h.service.avatar(me)
@@ -121,7 +123,9 @@ def test_old_stores_gain_the_new_columns(tmp_path: Path) -> None:
             "'2026-11-01T00:00:00.000000+00:00',NULL)"
         )
     user = SqliteAuthStore(path).users.get("u1")
-    assert user is not None and user.phone is None and user.avatar_updated_at is None
+    assert user is not None
+    assert user.phone is None
+    assert user.avatar_updated_at is None
 
 
 # HTTP --------------------------------------------------------------------------------------
@@ -136,14 +140,17 @@ def client(h: Harness, insights_db: Path) -> TestClient:
 
 def test_account_routes_over_http(client: TestClient, h: Harness) -> None:
     me = client.patch("/api/auth/me", json={"name": "Test Staff", "phone": "+260 97 123 4567"})
-    assert me.status_code == 200 and me.json()["phone"] == "+260 97 123 4567"
+    assert me.status_code == 200
+    assert me.json()["phone"] == "+260 97 123 4567"
     assert client.patch("/api/auth/me", json={"phone": "nope"}).status_code == 400
 
     assert client.get("/api/auth/me/avatar").status_code == 404
     uploaded = client.put("/api/auth/me/avatar", content=PNG, headers={"Content-Type": "image/png"})
-    assert uploaded.status_code == 200 and uploaded.json()["avatar_updated_at"]
+    assert uploaded.status_code == 200
+    assert uploaded.json()["avatar_updated_at"]
     photo = client.get("/api/auth/me/avatar")
-    assert photo.content == PNG and photo.headers["content-type"] == "image/png"
+    assert photo.content.startswith(b"RIFF")
+    assert photo.headers["content-type"] == "image/webp"
     assert photo.headers["x-content-type-options"] == "nosniff"
     disguised = client.put(
         "/api/auth/me/avatar", content=b"<svg/>", headers={"Content-Type": "image/png"}
@@ -162,7 +169,8 @@ def test_account_routes_over_http(client: TestClient, h: Harness) -> None:
     changed = client.post(
         "/api/auth/me/email/verify", json={"email": new, "code": h.email.last_code}
     )
-    assert changed.status_code == 200 and changed.json()["email"] == new
+    assert changed.status_code == 200
+    assert changed.json()["email"] == new
 
 
 def test_account_routes_need_sign_in(h: Harness, insights_db: Path) -> None:

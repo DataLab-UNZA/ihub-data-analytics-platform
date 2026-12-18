@@ -78,6 +78,7 @@ jobs:
           tests/test_workspace.py tests/test_reporting.py tests/test_explore_guides.py
           tests/test_postgres_stores.py tests/test_warehouse.py tests/test_security.py
           tests/test_auth_second_factor.py tests/test_db_migrate.py tests/test_object_access.py
+          tests/test_upload_photos.py tests/test_upload_pdfs.py
 
       # The whole code base may not lose coverage (the floor in pyproject.toml), and the lines a
       # pull request adds or changes must be at least 90 % covered.
