@@ -16,7 +16,8 @@
 #
 # It installs Docker Engine from Docker's own repository; creates the ihub user (allowed to
 # run Docker) and its folders; writes /etc/ihub/*.env without overwriting them, generating
-# the database passwords and the sign-in secret on this server; installs the deploy command,
+# the database passwords and the sign-in secret on this server (the one change it makes: an
+# API still using the database owner's login is moved to its own login, ADR-032); installs the deploy command,
 # the status command (sudo ihub-status), a map of the server in /opt/ihub/README.md and
 # the data-refresh and backup timers and ihub-cert (HTTPS); hardens the server with
 # ihub-harden (firewall, fail2ban, kernel and SSH settings, security updates); then
@@ -95,6 +96,17 @@ ensure_setting() {
     return 0
   fi
   note "set $key in $file"
+}
+# Sets KEY=value in an env file whatever it held before (same care with secrets as above).
+replace_setting() {
+  local file=$1 key=$2 value=$3 tmp line
+  grep -q "^$key=" "$file" || printf '%s=\n' "$key" >>"$file"
+  tmp="$(mktemp)"
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line == "$key="* ]]; then printf '%s=%s\n' "$key" "$value"; else printf '%s\n' "$line"; fi
+  done <"$file" >"$tmp"
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
 }
 setting() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
 secret() { openssl rand -hex "$1"; }
@@ -190,7 +202,7 @@ chown -R "$APP_UID:$APP_UID" "$DATA_DIR/data" "$DATA_DIR/private"
 
 # --- 4. Settings --------------------------------------------------------------------------------
 log "Settings in $CONF_DIR (existing values are kept)"
-for name in api web postgres; do
+for name in api web postgres owner; do
   if [[ ! -f $CONF_DIR/$name.env ]]; then
     : >"$CONF_DIR/$name.env"
     note "created $CONF_DIR/$name.env"
@@ -205,12 +217,27 @@ ensure_setting "$pg" POSTGRES_DB ihub
 ensure_setting "$pg" POSTGRES_PASSWORD "$(secret 24)"
 ensure_setting "$pg" IHUB_READER_PASSWORD "$(secret 24)"
 
+# The API's own login (ADR-032) may read and change the app's rows but not create, alter or
+# drop tables. The owner's URL is kept in owner.env, read only by the jobs that need it
+# (migrate, which creates the login, and warehouse); api.env points at the app login. A server
+# whose API still used the owner's URL is moved over; any other URL set by hand is kept.
+owner=$CONF_DIR/owner.env
+db_name=$(setting "$pg" POSTGRES_DB)
+owner_url="postgresql://$(setting "$pg" POSTGRES_USER):$(setting "$pg" POSTGRES_PASSWORD)@postgres:5432/$db_name"
+ensure_setting "$owner" IHUB_DATABASE_URL "$owner_url"
+ensure_setting "$owner" IHUB_APP_DB_ROLE ihub_app
+ensure_setting "$owner" IHUB_APP_DB_PASSWORD "$(secret 24)"
+app_url="postgresql://$(setting "$owner" IHUB_APP_DB_ROLE):$(setting "$owner" IHUB_APP_DB_PASSWORD)@postgres:5432/$db_name"
+
 api=$CONF_DIR/api.env
 ensure_setting "$api" IHUB_ENV production
 ensure_setting "$api" IHUB_REQUIRE_SIGN_IN true
 ensure_setting "$api" IHUB_AUTH_SECRET "$(secret 48)"
-ensure_setting "$api" IHUB_DATABASE_URL \
-  "postgresql://$(setting "$pg" POSTGRES_USER):$(setting "$pg" POSTGRES_PASSWORD)@postgres:5432/$(setting "$pg" POSTGRES_DB)"
+api_url=$(setting "$api" IHUB_DATABASE_URL)
+if [[ -z $api_url || $api_url == "$owner_url" ]]; then
+  replace_setting "$api" IHUB_DATABASE_URL "$app_url"
+  note "the API connects as $(setting "$owner" IHUB_APP_DB_ROLE), not the database owner (ADR-032)"
+fi
 ensure_setting "$api" IHUB_ALLOWED_EMAIL_DOMAIN '*'
 ensure_setting "$api" IHUB_REPORTING_ENABLED false
 ensure_setting "$api" IHUB_BACKUP_DAYS 14

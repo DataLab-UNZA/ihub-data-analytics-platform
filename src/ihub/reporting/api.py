@@ -49,6 +49,9 @@ class ReportingOffError(AuthError):
 
 ReportingProvider = Callable[[], ReportingService | None]
 Reader = Annotated[Principal, Depends(require(Permission.RESEARCH_READ))]
+# Reporting administration: declared on the route as well as checked in the service, so the
+# route asks for the second step (ADR-031) and documents what it needs (ADR-032).
+Manager = Annotated[Principal, Depends(require(Permission.REPORTING_MANAGE))]
 
 
 def get_reporting(request: Request, _: Reader) -> ReportingService:
@@ -65,10 +68,14 @@ Quarter = Annotated[int, Query(ge=1, le=4)]
 
 
 class _Body(BaseModel):
+    """A request body that refuses fields it does not know."""
+
     model_config = ConfigDict(extra="forbid")
 
 
 class EntryIn(_Body):
+    """A new record for a department and quarter."""
+
     year: int = Field(ge=2020, le=2100)
     quarter: int = Field(ge=1, le=4)
     department_id: str = Field(max_length=200)
@@ -77,21 +84,29 @@ class EntryIn(_Body):
 
 
 class EntryPatch(_Body):
+    """New details for a record, with the version they were based on."""
+
     version: int = Field(ge=1)
     data: dict[str, Any]
 
 
 class VersionIn(_Body):
+    """The version of a record the change is based on."""
+
     version: int = Field(ge=1)
 
 
 class ReviewIn(_Body):
+    """An approval or a return, with an optional note."""
+
     version: int = Field(ge=1)
     decision: Literal["approve", "return"]
     note: str = Field(default="", max_length=2000)
 
 
 class CopyIn(_Body):
+    """Which quarter, department and kind to copy last quarter's records into."""
+
     year: int = Field(ge=2020, le=2100)
     quarter: int = Field(ge=1, le=4)
     department_id: str = Field(max_length=200)
@@ -99,14 +114,31 @@ class CopyIn(_Body):
 
 
 class AssignmentIn(_Body):
+    """A person's role in a reporting unit."""
+
     user_id: str = Field(min_length=1, max_length=200)
     unit_id: str = Field(min_length=1, max_length=200)
     role: UnitRole
 
 
 class PeriodIn(_Body):
+    """Open or close a quarter for a school."""
+
     school_id: str = Field(max_length=200)
     status: PeriodStatus
+
+
+class MatchParams(BaseModel):
+    """What is known so far about the publication being entered."""
+
+    year: int = Field(ge=2020, le=2100)
+    quarter: int = Field(ge=1, le=4)
+    department_id: str = Field(max_length=200)
+    title: str = Field(default="", max_length=500)
+    doi: str = Field(default="", max_length=200)
+    publication_year: int | None = Field(default=None, ge=1900, le=2100)
+    first_author: str = Field(default="", max_length=300)
+    editing: str | None = Field(default=None, max_length=100)
 
 
 def entry_out(entry: Entry, principal: Principal, service: ReportingService) -> dict[str, Any]:
@@ -133,6 +165,7 @@ def entry_out(entry: Entry, principal: Principal, service: ReportingService) -> 
 
 
 def build_reporting_router() -> APIRouter:
+    """Quarterly reporting routes; every route that changes data is rate-limited per person."""
     router = APIRouter(prefix="/api/reporting", tags=["reporting"])
     limiter = RateLimiter()
 
@@ -140,22 +173,52 @@ def build_reporting_router() -> APIRouter:
         limiter.check(principal.user_id)
 
     limited = [Depends(within_limit)]  # on every route that changes data
+    _add_document_routes(router)
+    _add_lookup_routes(router)
+    _add_entry_routes(router, limited)
+    _add_review_routes(router, limited)
+    _add_administration_routes(router, limited)
+    return router
+
+
+MEDIA_TYPES = {
+    "docx": export_docx.MEDIA_TYPE,
+    "pdf": export_pdf.MEDIA_TYPE,
+    "xlsx": export_xlsx.MEDIA_TYPE,
+    "pptx": export_pptx.MEDIA_TYPE,
+}
+
+
+async def _read_pdf(request: Request) -> bytes:
+    """The uploaded PDF, refused as soon as it is known to be over the size limit."""
+    too_large = InvalidRequestError("The PDF must be 20 MB or smaller.", reason="too_large")
+    if int(request.headers.get("content-length") or 0) > MAX_PDF_BYTES:
+        raise too_large
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_PDF_BYTES:
+            raise too_large
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _add_document_routes(router: APIRouter) -> None:
+    """Report files and PDF reading: the costly routes, with their own tighter limits."""
     exports = RateLimiter(limit=10)  # building documents is the costliest thing here
+    pdf_reads = RateLimiter(limit=10)  # reading a PDF is costly; ten a minute is plenty
 
     def within_export_limit(principal: Reader) -> None:
         exports.check(principal.user_id)
 
-    media_types = {
-        "docx": export_docx.MEDIA_TYPE,
-        "pdf": export_pdf.MEDIA_TYPE,
-        "xlsx": export_xlsx.MEDIA_TYPE,
-        "pptx": export_pptx.MEDIA_TYPE,
-    }
+    def within_pdf_limit(principal: Reader) -> None:
+        pdf_reads.check(principal.user_id)
 
     @router.get("/export", dependencies=[Depends(within_export_limit)])
     def export(
         principal: Reader,
         service: Reporting,
+        *,
         year: Year,
         quarter: Quarter,
         format_: Annotated[Literal["docx", "pdf", "xlsx", "pptx"], Query(alias="format")],
@@ -166,7 +229,7 @@ def build_reporting_router() -> APIRouter:
         name = f"research-report-{year}-Q{quarter}.{format_}"
         return Response(
             content,
-            media_type=media_types[format_],
+            media_type=MEDIA_TYPES[format_],
             headers={
                 "Content-Disposition": f'attachment; filename="{name}"',
                 "Cache-Control": "no-store",
@@ -174,10 +237,27 @@ def build_reporting_router() -> APIRouter:
             },
         )
 
+    @router.post("/pdf-details", dependencies=[Depends(within_pdf_limit)])
+    async def pdf_details(
+        request: Request, principal: Reader, service: Reporting
+    ) -> dict[str, Any]:
+        """Details read from a publication's PDF, sent as the raw request body (ADR-027).
+
+        Staff review them before applying. The file is read in memory and never kept.
+        """
+        data = await _read_pdf(request)
+        details = await run_in_threadpool(service.pdf_details, principal, data)
+        return {"pages": details.pages, "proposals": [asdict(p) for p in details.proposals]}
+
+
+def _add_lookup_routes(router: APIRouter) -> None:
+    """Read-only help while entering records, and the dashboard's figures."""
+
     @router.get("/suggestions")
     def suggestions(
         principal: Reader,
         service: Reporting,
+        *,
         year: Year,
         quarter: Quarter,
         department_id: Annotated[str, Query(max_length=200)],
@@ -198,58 +278,26 @@ def build_reporting_router() -> APIRouter:
         """Authors in the research data whose name contains ``q``, suggested while typing."""
         return [asdict(author) for author in service.author_suggestions(principal, q)]
 
-    pdf_reads = RateLimiter(limit=10)  # reading a PDF is costly; ten a minute is plenty
-
-    def within_pdf_limit(principal: Reader) -> None:
-        pdf_reads.check(principal.user_id)
-
-    @router.post("/pdf-details", dependencies=[Depends(within_pdf_limit)])
-    async def pdf_details(
-        request: Request, principal: Reader, service: Reporting
-    ) -> dict[str, Any]:
-        """Details read from a publication's PDF, sent as the raw request body, for staff to
-        review before applying (ADR-027). The file is read in memory and never kept.
-        """
-        too_large = InvalidRequestError("The PDF must be 20 MB or smaller.", reason="too_large")
-        if int(request.headers.get("content-length") or 0) > MAX_PDF_BYTES:
-            raise too_large
-        chunks, size = [], 0
-        async for chunk in request.stream():
-            size += len(chunk)
-            if size > MAX_PDF_BYTES:
-                raise too_large
-            chunks.append(chunk)
-        details = await run_in_threadpool(service.pdf_details, principal, b"".join(chunks))
-        return {"pages": details.pages, "proposals": [asdict(p) for p in details.proposals]}
-
     @router.get("/matches")
     def matches(
-        principal: Reader,
-        service: Reporting,
-        year: Year,
-        quarter: Quarter,
-        department_id: Annotated[str, Query(max_length=200)],
-        title: Annotated[str, Query(max_length=500)] = "",
-        doi: Annotated[str, Query(max_length=200)] = "",
-        publication_year: Annotated[int | None, Query(ge=1900, le=2100)] = None,
-        first_author: Annotated[str, Query(max_length=300)] = "",
-        editing: Annotated[str | None, Query(max_length=100)] = None,
+        principal: Reader, service: Reporting, params: Annotated[MatchParams, Query()]
     ) -> dict[str, Any]:
-        """Publications in the harvested research data that may be the one being entered, and
-        records of this quarter that may already report it (ADR-026). Nothing is fetched.
+        """Publications in the harvested data that may be the one being entered (ADR-026).
+
+        Also lists records of this quarter that may already report it. Nothing is fetched.
         """
         query = MatchQuery(
-            doi=normalise_doi(doi),
-            title=title,
-            year=publication_year,
-            first_author=first_author,
+            doi=normalise_doi(params.doi),
+            title=params.title,
+            year=params.publication_year,
+            first_author=params.first_author,
         )
         result, existing, duplicates = service.matches(
             principal,
-            period=Period(year, quarter),
-            department_id=department_id,
+            period=Period(params.year, params.quarter),
+            department_id=params.department_id,
             query=query,
-            editing=editing,
+            editing=params.editing,
         )
         return {
             "available": result.available,
@@ -286,16 +334,22 @@ def build_reporting_router() -> APIRouter:
             "can_view_figures": service.may_view_figures(principal),
         }
 
+
+def _add_entry_routes(router: APIRouter, limited: list[Any]) -> None:
+    """Listing, creating, changing and deleting records."""
+
     @router.get("/entries")
     def entries(
         principal: Reader,
         service: Reporting,
+        *,
         year: Annotated[int | None, Query(ge=2020, le=2100)] = None,
         quarter: Annotated[int | None, Query(ge=1, le=4)] = None,
         status_: Annotated[EntryStatus | None, Query(alias="status")] = None,
         department_id: Annotated[str | None, Query(max_length=200)] = None,
         mine: bool = False,
     ) -> list[dict[str, Any]]:
+        """The records the person may see, optionally of one quarter, status or department."""
         if (year is None) != (quarter is None):
             raise ValueError("Give both the year and the quarter, or neither.")
         period = Period(year, quarter) if year is not None and quarter is not None else None
@@ -348,6 +402,10 @@ def build_reporting_router() -> APIRouter:
     ) -> None:
         service.delete(principal, entry_id, version=version)
 
+
+def _add_review_routes(router: APIRouter, limited: list[Any]) -> None:
+    """Submitting, withdrawing, reviewing and joining records."""
+
     @router.post("/entries/{entry_id}/submit", dependencies=limited)
     def submit(
         entry_id: str, body: VersionIn, principal: Reader, service: Reporting
@@ -382,6 +440,10 @@ def build_reporting_router() -> APIRouter:
         """Add yourself to a colleague's record (co-author or co-investigator)."""
         return entry_out(service.join(principal, entry_id), principal, service)
 
+
+def _add_administration_routes(router: APIRouter, limited: list[Any]) -> None:
+    """Quarter status per school, reporting roles and the audit log."""
+
     @router.get("/periods/{year}/{quarter}")
     def period(
         year: int,
@@ -401,23 +463,21 @@ def build_reporting_router() -> APIRouter:
         service.set_period_status(principal, Period(year, quarter), body.school_id, body.status)
 
     @router.get("/assignments")
-    def assignments(principal: Reader, service: Reporting) -> list[dict[str, Any]]:
+    def assignments(principal: Manager, service: Reporting) -> list[dict[str, Any]]:
         return [asdict(a) for a in service.all_assignments(principal)]
 
     @router.post("/assignments", status_code=status.HTTP_204_NO_CONTENT, dependencies=limited)
-    def assign(body: AssignmentIn, principal: Reader, service: Reporting) -> None:
+    def assign(body: AssignmentIn, principal: Manager, service: Reporting) -> None:
         service.assign(principal, Assignment(body.user_id, body.unit_id, body.role))
 
     @router.delete("/assignments", status_code=status.HTTP_204_NO_CONTENT, dependencies=limited)
-    def unassign(body: AssignmentIn, principal: Reader, service: Reporting) -> None:
+    def unassign(body: AssignmentIn, principal: Manager, service: Reporting) -> None:
         service.unassign(principal, Assignment(body.user_id, body.unit_id, body.role))
 
     @router.get("/audit")
     def audit(
-        principal: Reader,
+        principal: Manager,
         service: Reporting,
         entity_id: Annotated[str | None, Query(max_length=300)] = None,
     ) -> list[dict[str, Any]]:
         return [asdict(event) for event in service.audit(principal, entity_id)]
-
-    return router

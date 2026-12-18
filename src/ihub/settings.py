@@ -12,6 +12,8 @@ from ihub.security.client_ip import DEFAULT_TRUSTED
 
 
 class Settings(BaseSettings):
+    """Every setting the app reads, from the environment or a local ``.env`` file."""
+
     model_config = SettingsConfigDict(env_file=".env", env_prefix="", extra="ignore")
 
     # Storage
@@ -55,6 +57,11 @@ class Settings(BaseSettings):
     # research mart (ADR-024), e.g. postgresql://ihub:<password>@postgres:5432/ihub.
     # Empty: each store is a local SQLite file below (development and tests).
     ihub_database_url: SecretStr | None = None
+    # The API's own PostgreSQL login (ADR-032): it may read and change the app's rows but not
+    # create, alter or drop tables. Only the migration job (run as the owner) reads these, to
+    # create or update the login; the API reaches it through IHUB_DATABASE_URL.
+    ihub_app_db_role: str = "ihub_app"
+    ihub_app_db_password: SecretStr | None = None
     ihub_auth_db_path: Path = Path("data/auth.sqlite")
     # Explicitly allow the SQLite account store in production when IHUB_DATABASE_URL is not
     # set. It is for demonstrations only: a new container starts with no accounts.
@@ -85,4 +92,5 @@ class Settings(BaseSettings):
 
 
 def get_settings() -> Settings:
+    """The settings of this process, read once."""
     return Settings()

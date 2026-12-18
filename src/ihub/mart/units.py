@@ -11,6 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from ihub.mart._duckdb import fetch
+from ihub.mart._sql import compose
 from ihub.mart.insights import UNIT_LABEL_SQL
 from ihub.mart.research import YearRange
 
@@ -32,12 +33,15 @@ def department_publications(db_path: Path, years: YearRange) -> dict[str, frozen
     """
     rows = fetch(
         db_path,
-        f"""
+        compose(
+            """
         SELECT DISTINCT {UNIT_LABEL_SQL} AS unit, a.publication_key
         FROM marts.fact_authorship AS a
         JOIN marts.dim_org AS o USING (org_key)
         WHERE o.org_kind = 'unza_unit' AND a.year_key BETWEEN ? AND ?
-        """,  # noqa: S608
+        """,
+            UNIT_LABEL_SQL=UNIT_LABEL_SQL,
+        ),
         [years.start, years.end],
     )
     units: dict[str, set[str]] = defaultdict(set)

@@ -16,11 +16,12 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Final, Literal, LiteralString
 
 import duckdb
 
 from ihub.mart._duckdb import connect
+from ihub.mart._sql import compose, number, placeholders
 
 ColumnType = Literal["string", "number", "boolean", "year"]
 MAX_ROWS = 10_000
@@ -30,44 +31,52 @@ VALUES_LIMIT = 100
 
 @dataclass(frozen=True)
 class Column:
+    """A column a request may name: its label, type and the SQL written for it."""
+
     name: str
     label: str
     type: ColumnType
-    expr: str
+    expr: LiteralString
     groupable: bool = True
     description: str = ""
     #: Orders the groups of this column in charts (bands such as "2-4" before "10-19").
-    sort_expr: str = ""
+    sort_expr: LiteralString = ""
 
 
 @dataclass(frozen=True)
 class Metric:
+    """A named measure of a dataset and the SQL aggregate written for it."""
+
     name: str
     label: str
-    expr: str
+    expr: LiteralString
     format: Literal["number", "percent", "decimal"] = "number"
     description: str = ""
 
 
 @dataclass(frozen=True)
 class Dataset:
+    """A table (or join) Explore can query, with the columns and metrics it offers."""
+
     name: str
     label: str
     description: str
-    from_sql: str
+    from_sql: LiteralString
     columns: tuple[Column, ...]
     metrics: tuple[Metric, ...]
     time_column: str = "year"  # "" when the rows have no year (the year range is then refused)
     #: Names of the temporary tables (:data:`TEMP_TABLES`) the dataset joins; the API fills them.
-    tables: tuple[str, ...] = ()
+    tables: tuple[LiteralString, ...] = ()
 
     def column(self, name: str) -> Column:
+        """The column called ``name``; ``ValueError`` (a 400) for any other name."""
         for column in self.columns:
             if column.name == name:
                 return column
         raise ValueError(f"Unknown column '{name}' in dataset '{self.name}'.")
 
     def metric(self, name: str) -> Metric:
+        """The metric called ``name``; ``ValueError`` (a 400) for any other name."""
         for metric in self.metrics:
             if metric.name == name:
                 return metric
@@ -76,7 +85,7 @@ class Dataset:
 
 #: Temporary tables that carry what only Python knows (school credit from the staff roster,
 #: ADR-012), loaded per query: name -> column names. Values are bound parameters.
-TEMP_TABLES: dict[str, tuple[str, str]] = {
+TEMP_TABLES: dict[LiteralString, tuple[LiteralString, LiteralString]] = {
     "unit_pub": ("unit", "publication_key"),
     "author_unit": ("author_key", "unit"),
 }
@@ -84,20 +93,31 @@ TEMP_TABLES: dict[str, tuple[str, str]] = {
 TablesProvider = Callable[[frozenset[str]], Mapping[str, Sequence[tuple[str, str]]]]
 
 
-def _band(expr: str, edges: Sequence[tuple[int, str]], last: str) -> tuple[str, str]:
+def _band(
+    expr: LiteralString, edges: Sequence[tuple[int, LiteralString]], last: LiteralString
+) -> tuple[LiteralString, LiteralString]:
     """A CASE expression for the label of a numeric band, and one for its sort position.
 
     ``edges`` are (inclusive upper bound, label) in ascending order; ``last`` labels the rest.
     """
-    labels = " ".join(f"WHEN {expr} <= {upper} THEN '{label}'" for upper, label in edges)
-    order = " ".join(f"WHEN {expr} <= {upper} THEN {i}" for i, (upper, _) in enumerate(edges))
-    return f"CASE {labels} ELSE '{last}' END", f"CASE {order} ELSE {len(edges)} END"
+    labels = " ".join(f"WHEN {expr} <= {number(upper)} THEN '{label}'" for upper, label in edges)
+    order = " ".join(
+        f"WHEN {expr} <= {number(upper)} THEN {number(i)}" for i, (upper, _) in enumerate(edges)
+    )
+    return f"CASE {labels} ELSE '{last}' END", f"CASE {order} ELSE {number(len(edges))} END"
 
 
 _CITATION_BAND = _band(
     "f.cited_by_count",
-    [(0, "0"), (1, "1"), (4, "2\u20134"), (9, "5\u20139"), (19, "10\u201319"), (49, "20\u201349")]
-    + [(99, "50\u201399")],
+    [
+        (0, "0"),
+        (1, "1"),
+        (4, "2\u20134"),
+        (9, "5\u20139"),
+        (19, "10\u201319"),
+        (49, "20\u201349"),
+        (99, "50\u201399"),
+    ],
     "100+",
 )
 _TEAM_BAND = _band(
@@ -110,20 +130,20 @@ _PRODUCTIVITY_BAND = _band(
     [(1, "1"), (2, "2"), (4, "3\u20134"), (9, "5\u20139"), (19, "10\u201319"), (49, "20\u201349")],
     "50+",
 )
-_SOURCES = (
+_SOURCES: Final = (
     "COALESCE(NULLIF(concat_ws(' + ', CASE WHEN f.in_openalex THEN 'OpenAlex' END, "
     "CASE WHEN f.in_repository THEN 'Repository' END, "
     "CASE WHEN f.in_ojs THEN 'UNZA journals' END), ''), 'None of these three')"
 )
 _YEAR = Column("year", "Year", "year", "y.year")
-_SCHOOL_PUBLICATION_FROM = (
+_SCHOOL_PUBLICATION_FROM: Final = (
     "temp.unit_pub up "
     "JOIN marts.fact_publication f ON f.publication_key = up.publication_key "
     "JOIN marts.dim_publication p ON p.publication_key = f.publication_key "
     "LEFT JOIN marts.dim_year y ON y.year_key = f.year_key "
     "LEFT JOIN marts.dim_publication_type t ON t.type_key = f.type_key"
 )
-_SHARE = "AVG(CASE WHEN {} THEN 1.0 ELSE 0.0 END)"
+_SHARE: Final = "AVG(CASE WHEN {} THEN 1.0 ELSE 0.0 END)"
 
 DATASETS: dict[str, Dataset] = {
     dataset.name: dataset
@@ -504,7 +524,7 @@ DATASETS: dict[str, Dataset] = {
     )
 }
 
-AGGREGATES = {
+AGGREGATES: dict[str, LiteralString] = {
     "COUNT": "COUNT({})",
     "COUNT_DISTINCT": "COUNT(DISTINCT {})",
     "SUM": "SUM({})",
@@ -512,8 +532,24 @@ AGGREGATES = {
     "MIN": "MIN({})",
     "MAX": "MAX({})",
 }
-NUMERIC_AGGREGATES = {"SUM", "AVG"}
-OPERATORS = {"==", "!=", ">", "<", ">=", "<=", "IN", "NOT IN", "IS NULL", "IS NOT NULL", "CONTAINS"}
+NUMERIC_AGGREGATES = frozenset({"SUM", "AVG"})
+#: Filter operators a request may name, mapped to the SQL written for them.
+OPERATORS: dict[str, LiteralString] = {
+    "==": "=",
+    "!=": "!=",
+    ">": ">",
+    "<": "<",
+    ">=": ">=",
+    "<=": "<=",
+    "IN": "IN",
+    "NOT IN": "NOT IN",
+    "IS NULL": "IS NULL",
+    "IS NOT NULL": "IS NOT NULL",
+    "CONTAINS": "ILIKE",
+}
+MAX_FILTER_VALUES = 1000
+_SERIES_GROUPS = 2  # a series limit needs a second group-by column to split into series
+_ROLLING_YEARS = 3
 
 
 @dataclass(frozen=True)
@@ -529,6 +565,8 @@ MetricSpec = str | AdhocMetric
 
 @dataclass(frozen=True)
 class Filter:
+    """A condition on one column: an operator from :data:`OPERATORS` and its value(s)."""
+
     column: str
     op: str
     value: Any = None
@@ -556,6 +594,8 @@ class QuerySpec:
 
 @dataclass(frozen=True)
 class ResultColumn:
+    """A column of a result: ``c0...`` for group-by columns, ``m0...`` for metrics."""
+
     key: str
     label: str
     type: str
@@ -565,6 +605,8 @@ class ResultColumn:
 
 @dataclass(frozen=True)
 class QueryResult:
+    """The rows of a query, with the SQL and parameters that produced them."""
+
     columns: list[ResultColumn]
     rows: list[list[Any]]
     sql: str
@@ -576,31 +618,37 @@ class QueryResult:
 
 
 def dataset(name: str) -> Dataset:
+    """The dataset called ``name``; ``ValueError`` (a 400) for any other name."""
     try:
         return DATASETS[name]
     except KeyError:
         raise ValueError(f"Unknown dataset '{name}'.") from None
 
 
-def _coerce(column: Column, value: Any) -> Any:
-    try:
-        if column.type in ("number", "year"):
-            number = float(value)
-            return int(number) if number.is_integer() else number
-        if column.type == "boolean":
-            if isinstance(value, bool):
-                return value
-            if str(value).lower() in ("true", "1", "yes"):
-                return True
-            if str(value).lower() in ("false", "0", "no"):
-                return False
-            raise ValueError
+_TRUE = frozenset({"true", "1", "yes"})
+_FALSE = frozenset({"false", "0", "no"})
+
+
+def _coerce(column: Column, value: object) -> int | float | bool | str:
+    """``value`` as the column's type, or ``ValueError`` naming the column."""
+    refused = ValueError(f"'{value}' is not a valid value for {column.label}.")
+    if column.type == "boolean":
+        if isinstance(value, bool):
+            return value
+        text = str(value).lower()
+        if text not in _TRUE | _FALSE:
+            raise refused
+        return text in _TRUE
+    if column.type not in ("number", "year"):
         return str(value)
+    try:
+        parsed = float(value)  # pyright: ignore[reportArgumentType] - any input is tried
     except (TypeError, ValueError):
-        raise ValueError(f"'{value}' is not a valid value for {column.label}.") from None
+        raise refused from None
+    return int(parsed) if parsed.is_integer() else parsed
 
 
-def _metric_sql(ds: Dataset, spec: MetricSpec) -> tuple[str, str, str]:
+def _metric_sql(ds: Dataset, spec: MetricSpec) -> tuple[LiteralString, str, str]:
     """(SQL expression, label, format) for a named or ad-hoc metric."""
     if isinstance(spec, AdhocMetric):
         aggregate = spec.aggregate.upper()
@@ -615,8 +663,9 @@ def _metric_sql(ds: Dataset, spec: MetricSpec) -> tuple[str, str, str]:
     return metric.expr, metric.label, metric.format
 
 
-def _where(ds: Dataset, spec: QuerySpec) -> tuple[list[str], list[Any]]:
-    clauses: list[str] = []
+def _where(ds: Dataset, spec: QuerySpec) -> tuple[list[LiteralString], list[Any]]:
+    """The WHERE conditions of a spec and their parameters (every value a parameter)."""
+    clauses: list[LiteralString] = []
     params: list[Any] = []
     if not ds.time_column and (spec.year_from is not None or spec.year_to is not None):
         raise ValueError(f"The {ds.label} dataset has no year, so it cannot be limited by years.")
@@ -628,96 +677,138 @@ def _where(ds: Dataset, spec: QuerySpec) -> tuple[list[str], list[Any]]:
         clauses.append(f"{year} <= ?")
         params.append(int(spec.year_to))
     for flt in spec.filters:
-        column = ds.column(flt.column)
-        op = flt.op.upper()
-        if op not in OPERATORS:
-            raise ValueError(f"Unknown filter operator '{flt.op}'.")
-        if op in ("IS NULL", "IS NOT NULL"):
-            clauses.append(f"{column.expr} {op}")
-        elif op in ("IN", "NOT IN"):
-            values = flt.value if isinstance(flt.value, list | tuple) else [flt.value]
-            if not values:
-                raise ValueError(f"Choose at least one value for {column.label}.")
-            if len(values) > 1000:
-                raise ValueError("A filter can list at most 1,000 values.")
-            clauses.append(f"{column.expr} {op} ({', '.join('?' for _ in values)})")
-            params.extend(_coerce(column, value) for value in values)
-        elif op == "CONTAINS":
-            text = str(flt.value or "")
-            escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            clauses.append(f"CAST({column.expr} AS VARCHAR) ILIKE ? ESCAPE '\\'")
-            params.append(f"%{escaped}%")
-        else:
-            sql_op = "=" if op == "==" else op
-            clauses.append(f"{column.expr} {sql_op} ?")
-            params.append(_coerce(column, flt.value))
+        clause, values = _condition(ds, flt)
+        clauses.append(clause)
+        params.extend(values)
     return clauses, params
 
 
-def build_query(spec: QuerySpec) -> tuple[str, list[Any], list[ResultColumn]]:
-    """The SQL, its parameters and the result columns for a spec (no database access)."""
+def _condition(ds: Dataset, flt: Filter) -> tuple[LiteralString, list[Any]]:
+    """One filter as SQL written here and the values it binds."""
+    column = ds.column(flt.column)
+    op = flt.op.upper()
+    if op not in OPERATORS:
+        raise ValueError(f"Unknown filter operator '{flt.op}'.")
+    sql_op = OPERATORS[op]
+    if op in ("IS NULL", "IS NOT NULL"):
+        return f"{column.expr} {sql_op}", []
+    if op in ("IN", "NOT IN"):
+        values = flt.value if isinstance(flt.value, list | tuple) else [flt.value]
+        if not values:
+            raise ValueError(f"Choose at least one value for {column.label}.")
+        if len(values) > MAX_FILTER_VALUES:
+            raise ValueError("A filter can list at most 1,000 values.")
+        clause = f"{column.expr} {sql_op} ({placeholders(len(values))})"
+        return clause, [_coerce(column, value) for value in values]
+    if op == "CONTAINS":
+        return f"CAST({column.expr} AS VARCHAR) ILIKE ? ESCAPE '\\'", [_contains(flt.value)]
+    return f"{column.expr} {sql_op} ?", [_coerce(column, flt.value)]
+
+
+def _contains(value: object) -> str:
+    """An ILIKE pattern that matches ``value`` anywhere, its wildcards escaped."""
+    text = str(value or "")
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+@dataclass(frozen=True)
+class _Selection:
+    """The SELECT list of a query and what it groups by, all SQL written in the catalogue."""
+
+    select: list[LiteralString]
+    groups: list[LiteralString]
+    metrics: list[LiteralString]
+    columns: list[ResultColumn]
+
+
+def _selection(ds: Dataset, spec: QuerySpec) -> _Selection:
+    """The group-by columns as ``c0, c1...`` and the metrics as ``m0, m1...``."""
+    chosen = _Selection([], [], [], [])
+    for index, name in enumerate(spec.groupby):
+        column = ds.column(name)
+        if not column.groupable:
+            raise ValueError(f"{column.label} cannot be used to group.")
+        chosen.select.append(f'{column.expr} AS "c{number(index)}"')
+        chosen.groups.append(column.expr)
+        chosen.columns.append(ResultColumn(f"c{index}", column.label, column.type, False))
+    for index, metric_spec in enumerate(spec.metrics):
+        expr, label, fmt = _metric_sql(ds, metric_spec)
+        chosen.select.append(f'{expr} AS "m{number(index)}"')
+        chosen.metrics.append(expr)
+        chosen.columns.append(ResultColumn(f"m{index}", label, "number", True, fmt))
+    return chosen
+
+
+def _series(
+    ds: Dataset, spec: QuerySpec, chosen: _Selection, where: LiteralString
+) -> LiteralString:
+    """Keeps the top ``series_limit`` values of the last group-by column (one ``?``)."""
+    if not (spec.series_limit and len(chosen.groups) >= _SERIES_GROUPS and chosen.metrics):
+        return ""
+    if spec.series_limit < 1:
+        raise ValueError("The series limit must be at least 1.")
+    return compose(
+        "{joiner} {last} IN (SELECT {last} FROM {source}{where} "
+        "GROUP BY {last} ORDER BY {metric} DESC NULLS LAST LIMIT ?)",
+        joiner=" AND" if where else " WHERE",
+        last=chosen.groups[-1],
+        source=ds.from_sql,
+        where=where,
+        metric=chosen.metrics[0],
+    )
+
+
+def _order(ds: Dataset, spec: QuerySpec, chosen: _Selection) -> LiteralString:
+    """The ORDER BY expression: a result column by its alias, or a band's sort order."""
+    order_key = spec.order_by or ("m0" if chosen.metrics else "c0")
+    if order_key not in {column.key for column in chosen.columns}:
+        raise ValueError(f"Cannot order by '{order_key}'.")
+    index = int(order_key[1:])
+    if order_key.startswith("m"):
+        return f'"m{number(index)}"'
+    sorter = ds.column(spec.groupby[index]).sort_expr
+    return f"MIN({sorter})" if sorter else f'"c{number(index)}"'  # bands: "2-4" before "10-19"
+
+
+def build_query(spec: QuerySpec) -> tuple[LiteralString, list[Any], list[ResultColumn]]:
+    """The SQL, its parameters and the result columns for a spec (no database access).
+
+    Every piece of the SQL comes from the catalogue above (``LiteralString``); names in the
+    spec only choose among them, and every value is a bound parameter.
+    """
     ds = dataset(spec.dataset)
     if not spec.metrics and not spec.groupby:
         raise ValueError("Choose at least one metric or group-by column.")
     if not 1 <= spec.row_limit <= MAX_ROWS:
         raise ValueError(f"The row limit must be between 1 and {MAX_ROWS:,}.")
-
-    select: list[str] = []
-    result_columns: list[ResultColumn] = []
-    group_exprs: list[str] = []
-    for index, name in enumerate(spec.groupby):
-        column = ds.column(name)
-        if not column.groupable:
-            raise ValueError(f"{column.label} cannot be used to group.")
-        select.append(f'{column.expr} AS "c{index}"')
-        group_exprs.append(column.expr)
-        result_columns.append(ResultColumn(f"c{index}", column.label, column.type, False))
-    metric_exprs: list[str] = []
-    for index, metric_spec in enumerate(spec.metrics):
-        expr, label, fmt = _metric_sql(ds, metric_spec)
-        select.append(f'{expr} AS "m{index}"')
-        metric_exprs.append(expr)
-        result_columns.append(ResultColumn(f"m{index}", label, "number", True, fmt))
-
+    chosen = _selection(ds, spec)
     clauses, params = _where(ds, spec)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-
-    series = ""
-    series_params: list[Any] = []
-    if spec.series_limit and len(group_exprs) >= 2 and metric_exprs:
-        if spec.series_limit < 1:
-            raise ValueError("The series limit must be at least 1.")
-        last = group_exprs[-1]
-        series = (
-            f"{' AND' if where else ' WHERE'} {last} IN (SELECT {last} FROM {ds.from_sql}{where} "
-            f"GROUP BY {last} ORDER BY {metric_exprs[0]} DESC NULLS LAST LIMIT ?)"
-        )
-        series_params = [*params, int(spec.series_limit)]
-
-    keys = [column.key for column in result_columns]
-    order_key = spec.order_by or ("m0" if metric_exprs else "c0")
-    if order_key not in keys:
-        raise ValueError(f"Cannot order by '{order_key}'.")
-    direction = "DESC" if spec.order_desc else "ASC"
-    order_expr = f'"{order_key}"'
-    if order_key.startswith("c") and group_exprs:
-        sorter = ds.column(spec.groupby[int(order_key[1:])]).sort_expr
-        if sorter:  # bands: "2-4" before "10-19"
-            order_expr = f"MIN({sorter})"
-
-    sql = f"SELECT {', '.join(select)} FROM {ds.from_sql}{where}{series}"
-    if group_exprs:  # without metrics this lists the distinct combinations
-        sql += f" GROUP BY {', '.join(str(i + 1) for i in range(len(group_exprs)))}"
-    sql += f" ORDER BY {order_expr} {direction} NULLS LAST LIMIT ?"
-    return sql, [*params, *series_params, spec.row_limit + 1], result_columns
+    where = compose(" WHERE {conditions}", conditions=" AND ".join(clauses)) if clauses else ""
+    series = _series(ds, spec, chosen, where)
+    series_params = [*params, int(spec.series_limit or 0)] if series else []
+    # Without metrics, grouping lists the distinct combinations.
+    groups = ", ".join(number(i + 1) for i in range(len(chosen.groups)))
+    sql = compose(
+        "SELECT {select} FROM {source}{where}{series}{group_by} "
+        "ORDER BY {order} {direction} NULLS LAST LIMIT ?",
+        select=", ".join(chosen.select),
+        source=ds.from_sql,
+        where=where,
+        series=series,
+        group_by=compose(" GROUP BY {groups}", groups=groups) if groups else "",
+        order=_order(ds, spec, chosen),
+        direction="DESC" if spec.order_desc else "ASC",
+    )
+    return sql, [*params, *series_params, spec.row_limit + 1], chosen.columns
 
 
-def _plain(value: Any) -> Any:
+def _plain(value: object) -> object:
     """JSON-friendly values (DuckDB returns Decimal for some aggregates)."""
     if value is None or isinstance(value, bool | int | float | str):
         return value
     try:
-        return float(value)
+        return float(value)  # pyright: ignore[reportArgumentType] - Decimal and the like
     except (TypeError, ValueError):
         return str(value)
 
@@ -739,13 +830,21 @@ def _session(
             if tables is None:
                 raise ValueError(f"The {ds.label} dataset is not available here.")
             loaded = tables(frozenset(ds.tables))
-            for name in ds.tables:
-                first, second = TEMP_TABLES[name]  # trusted names, never user input
-                con.execute(f"CREATE TEMP TABLE {name} ({first} VARCHAR, {second} VARCHAR)")
+            for name, (first, second) in TEMP_TABLES.items():
+                if name not in ds.tables:
+                    continue
+                con.execute(
+                    compose(
+                        "CREATE TEMP TABLE {name} ({first} VARCHAR, {second} VARCHAR)",
+                        name=name,
+                        first=first,
+                        second=second,
+                    )
+                )
                 rows = list(loaded.get(name, ()))
                 if rows:  # two list parameters, unnested: one statement however many rows
                     con.execute(
-                        f"INSERT INTO {name} SELECT unnest(?), unnest(?)",  # noqa: S608
+                        compose("INSERT INTO {name} SELECT unnest(?), unnest(?)", name=name),
                         [[row[0] for row in rows], [row[1] for row in rows]],
                     )
         yield con
@@ -788,9 +887,10 @@ def _apply_transform(result: QueryResult, spec: QuerySpec, transform: str | None
     values = {row[0]: row[value_index] for row in rows}
     if transform == "rolling3":
         for position, row in enumerate(rows):
-            window = [values.get(row[0] - back) for back in range(3)]
-            ready = position >= 2 and all(v is not None for v in window)
-            row.append(sum(window) / 3 if ready else None)
+            window = [values.get(row[0] - back) for back in range(_ROLLING_YEARS)]
+            known = [v for v in window if v is not None]
+            ready = position >= _ROLLING_YEARS - 1 and len(known) == _ROLLING_YEARS
+            row.append(sum(known) / _ROLLING_YEARS if ready else None)
         columns = [*result.columns, ResultColumn("t0", "3-year average", "number", True, "decimal")]
         return replace(result, columns=columns, rows=rows, row_count=len(rows))
     # yoy: replace the metrics by their change on the previous year
@@ -805,6 +905,7 @@ def _apply_transform(result: QueryResult, spec: QuerySpec, transform: str | None
 
 
 def run_query(db_path: Path, spec: QuerySpec, tables: TablesProvider | None = None) -> QueryResult:
+    """Run a spec read-only and apply its transform; ``truncated`` past the row limit."""
     ds = dataset(spec.dataset)
     transform = _check_transform(spec)
     # A Pareto share needs every group, so the limit is applied after it is computed.
@@ -832,9 +933,13 @@ def samples(db_path: Path, spec: QuerySpec, tables: TablesProvider | None = None
     """Raw rows of the dataset (every column) under the spec's filters, like Superset's samples."""
     ds = dataset(spec.dataset)
     clauses, params = _where(ds, spec)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    select = ", ".join(f'{column.expr} AS "c{i}"' for i, column in enumerate(ds.columns))
-    sql = f"SELECT {select} FROM {ds.from_sql}{where} LIMIT ?"
+    where = compose(" WHERE {conditions}", conditions=" AND ".join(clauses)) if clauses else ""
+    sql = compose(
+        "SELECT {select} FROM {source}{where} LIMIT ?",
+        select=", ".join(f'{column.expr} AS "c{number(i)}"' for i, column in enumerate(ds.columns)),
+        source=ds.from_sql,
+        where=where,
+    )
     started = time.perf_counter()
     with _session(db_path, ds, tables) as con:
         rows = con.execute(sql, [*params, SAMPLE_ROWS]).fetchall()
@@ -864,12 +969,14 @@ def column_values(
     params: list[Any] = []
     where = f" WHERE {column.expr} IS NOT NULL"
     if search:
-        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where += f" AND CAST({column.expr} AS VARCHAR) ILIKE ? ESCAPE '\\'"
-        params.append(f"%{escaped}%")
-    sql = (
-        f"SELECT {column.expr} AS value FROM {ds.from_sql}{where} "
-        f"GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT ?"
+        params.append(_contains(search))
+    sql = compose(
+        "SELECT {column} AS value FROM {source}{where} "
+        "GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT ?",
+        column=column.expr,
+        source=ds.from_sql,
+        where=where,
     )
     with _session(db_path, ds, tables) as con:
         rows = con.execute(sql, [*params, VALUES_LIMIT]).fetchall()

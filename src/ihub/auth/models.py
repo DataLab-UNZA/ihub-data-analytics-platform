@@ -43,10 +43,12 @@ class User:
 
     @property
     def is_active(self) -> bool:
+        """True unless the account is disabled."""
         return self.status is UserStatus.ACTIVE
 
     @property
     def permissions(self) -> frozenset[Permission]:
+        """What the user's role grants."""
         return permissions_for(self.role)
 
 
@@ -56,6 +58,9 @@ class Principal:
 
     ``session_id`` is the sign-in (refresh-token family) the token belongs to, and
     ``second_factor`` says whether that sign-in passed the second step (ADR-031).
+    ``withheld`` lists permissions the role grants but this sign-in may not use: the
+    sensitive ones, until the second step is passed. Every ``has`` check therefore respects
+    two-step sign-in, in the services as well as on the routes (ADR-032).
     """
 
     user_id: str
@@ -63,13 +68,20 @@ class Principal:
     role: Role
     session_id: str | None = None
     second_factor: bool = False
+    withheld: frozenset[Permission] = frozenset()
 
     @property
     def permissions(self) -> frozenset[Permission]:
-        return permissions_for(self.role)
+        """What this sign-in may do: the role's permissions less the withheld ones."""
+        return permissions_for(self.role) - self.withheld
 
     def has(self, permission: Permission) -> bool:
+        """True when this sign-in may use ``permission``."""
         return permission in self.permissions
+
+    def role_grants(self, permission: Permission) -> bool:
+        """True when the role grants ``permission``, whether or not this sign-in may use it."""
+        return permission in permissions_for(self.role)
 
 
 @dataclass(frozen=True)
@@ -119,6 +131,7 @@ class SecondFactor:
 
     @property
     def confirmed(self) -> bool:
+        """True once the second factor has been confirmed with a code."""
         return self.confirmed_at is not None
 
 

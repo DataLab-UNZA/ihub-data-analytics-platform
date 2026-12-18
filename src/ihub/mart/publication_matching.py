@@ -12,15 +12,18 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, LiteralString
 
 from ihub.mart._duckdb import fetch
+from ihub.mart._sql import compose
 from ihub.mart.reporting import PLACEHOLDER_AUTHORS
 
 #: SQL for the normalise_title macro (transform/macros), applied to ``{}``.
-_NORMALISE = "nullif(trim(regexp_replace(strip_accents(lower({})), '[^a-z0-9]+', ' ', 'g')), '')"
+_NORMALISE: Final = (
+    "nullif(trim(regexp_replace(strip_accents(lower({})), '[^a-z0-9]+', ' ', 'g')), '')"
+)
 #: Per-record columns added to bridge_publication_source by ADR-026; older databases lack them.
-_RECORD_DETAIL = ("title", "doi", "year", "venue_name")
+_RECORD_DETAIL: Final = ("title", "doi", "year", "venue_name")
 
 
 def has_record_detail(db_path: Path) -> bool:
@@ -43,31 +46,41 @@ def keys_by_doi(db_path: Path, doi: str, limit: int) -> list[str]:
             " WHERE lower(doi) = ?"
         )
         params.append(doi)
-    rows = fetch(db_path, f"SELECT DISTINCT * FROM ({sql}) ORDER BY 1 LIMIT ?", [*params, limit])
+    rows = fetch(
+        db_path,
+        compose("SELECT DISTINCT * FROM ({sql}) ORDER BY 1 LIMIT ?", sql=sql),
+        [*params, limit],
+    )
     return [str(row[0]) for row in rows]
 
 
 def keys_by_title(
     db_path: Path, title: str, year: int | None, limit: int, similarity: float = 0.93
 ) -> list[tuple[str, bool]]:
-    """``(publication_key, exact)`` for publications whose normalised title equals ``title``'s,
-    or, given a year, is very like it (Jaro-Winkler at least ``similarity``) and dated within a
-    year of it. Exact matches come first.
+    """``(publication_key, exact)`` for publications with the same or a very similar title.
+
+    The same: the normalised title equals ``title``'s. Very similar, given a year: Jaro-Winkler
+    at least ``similarity`` and dated within a year of it. Exact matches come first.
     """
     near = "OR (jaro_winkler_similarity(scored.t, given.t) >= ? AND scored.y BETWEEN ? AND ?)"
-    sql = f"""
-        WITH given AS (SELECT {_NORMALISE.format("?")} AS t),
+    sql = compose(
+        """
+        WITH given AS (SELECT {given} AS t),
         scored AS (
-            SELECT p.publication_key, {_NORMALISE.format("p.title")} AS t, f.year_key AS y
+            SELECT p.publication_key, {title} AS t, f.year_key AS y
             FROM marts.dim_publication AS p
             JOIN marts.fact_publication AS f USING (publication_key)
         )
         SELECT publication_key, scored.t = given.t AS exact
         FROM scored, given
-        WHERE given.t IS NOT NULL AND (scored.t = given.t {near if year is not None else ""})
+        WHERE given.t IS NOT NULL AND (scored.t = given.t {near})
         ORDER BY exact DESC, jaro_winkler_similarity(scored.t, given.t) DESC, publication_key
         LIMIT ?
-    """
+        """,
+        given=_NORMALISE.format("?"),
+        title=_NORMALISE.format("p.title"),
+        near=near if year is not None else "",
+    )
     params: list[Any] = [title]
     if year is not None:
         params += [similarity, year - 1, year + 1]
@@ -110,17 +123,21 @@ def authors(db_path: Path, keys: Sequence[str]) -> dict[str, list[str]]:
     return found
 
 
-def _records(db_path: Path, where: str, params: Sequence[Any]) -> list[dict[str, Any]]:
+def _records(db_path: Path, where: LiteralString, params: Sequence[Any]) -> list[dict[str, Any]]:
     detail = has_record_detail(db_path)
     extra = ", b.title, b.doi, b.year, b.venue_name" if detail else ""
-    sql = f"""
+    sql = compose(
+        """
         SELECT b.publication_key, s.source_system, s.source_name, b.source_record_id,
                b.source_url{extra}
         FROM marts.bridge_publication_source AS b
         JOIN marts.dim_source_system AS s USING (source_system_key)
         WHERE {where}
         ORDER BY b.publication_key, s.source_system, b.source_record_id
-    """
+    """,
+        extra=extra,
+        where=where,
+    )
     names = ["publication_key", "source_system", "source_name", "source_record_id", "url"]
     if detail:
         names += ["title", "doi", "year", "venue"]
@@ -149,8 +166,10 @@ def records_by_id(db_path: Path, refs: Sequence[tuple[str, str]]) -> list[dict[s
 
 
 def searchable_sources(db_path: Path) -> tuple[list[str], list[str]]:
-    """The names of the sources that hold publication records, and of those that hold none
-    (not harvested yet, or not reachable at the last run), each in name order.
+    """The names of the sources with publication records, and of those with none.
+
+    A source has none when it was not harvested yet or not reachable at the last run. Each
+    list is in name order.
     """
     sql = """
         SELECT s.source_name, count(b.source_record_id) > 0

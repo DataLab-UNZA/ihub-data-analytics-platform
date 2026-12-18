@@ -14,12 +14,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import LiteralString
 
 from ihub.mart._duckdb import MartUnavailableError, fetch
+from ihub.mart._sql import compose
 from ihub.mart.research import YearRange
 
 #: The taxonomy levels :func:`top_themes` can group by, mapped to their ``dim_topic`` column.
-THEME_LEVELS: dict[str, str] = {
+THEME_LEVELS: dict[str, LiteralString] = {
     "domain": "domain_name",
     "field": "field_name",
     "subfield": "subfield_name",
@@ -179,7 +181,8 @@ def top_themes(
     column = THEME_LEVELS[level]  # from the fixed mapping above, never from the caller
     rows = fetch(
         db_path,
-        f"""
+        compose(
+            """
         SELECT t.{column}, count(DISTINCT b.publication_key) AS publications
         FROM marts.bridge_publication_topic AS b
         JOIN marts.dim_topic AS t USING (topic_key)
@@ -188,7 +191,9 @@ def top_themes(
         GROUP BY t.{column}
         ORDER BY publications DESC, t.{column}
         LIMIT ?
-        """,  # noqa: S608
+        """,
+            column=column,
+        ),
         [years.start, years.end, limit],
     )
     return [ThemeCount(str(name), int(count)) for name, count in rows]
@@ -239,14 +244,17 @@ def school_outputs(db_path: Path, years: YearRange) -> list[SchoolOutput]:
     """
     rows = fetch(
         db_path,
-        f"""
+        compose(
+            """
         SELECT {UNIT_LABEL_SQL} AS school, count(DISTINCT a.publication_key) AS publications
         FROM marts.fact_authorship AS a
         JOIN marts.dim_org AS o USING (org_key)
         WHERE o.org_kind = 'unza_unit' AND a.year_key BETWEEN ? AND ?
         GROUP BY school
         ORDER BY publications DESC, school
-        """,  # noqa: S608
+        """,
+            UNIT_LABEL_SQL=UNIT_LABEL_SQL,
+        ),
         [years.start, years.end],
     )
     return [SchoolOutput(str(school), int(count)) for school, count in rows]
@@ -381,13 +389,16 @@ def publication_detail(db_path: Path, publication_key: str) -> PublicationDetail
     )
     units = fetch(
         db_path,
-        f"""
+        compose(
+            """
         SELECT DISTINCT {UNIT_LABEL_SQL} AS unit
         FROM marts.fact_authorship AS a
         JOIN marts.dim_org AS o USING (org_key)
         WHERE a.publication_key = ? AND o.org_kind = 'unza_unit'
         ORDER BY unit
-        """,  # noqa: S608
+        """,
+            UNIT_LABEL_SQL=UNIT_LABEL_SQL,
+        ),
         [publication_key],
     )
     return PublicationDetail(

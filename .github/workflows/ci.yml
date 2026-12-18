@@ -77,7 +77,7 @@ jobs:
           tests/test_auth_google.py tests/test_auth_service.py tests/test_auth_tokens.py
           tests/test_workspace.py tests/test_reporting.py tests/test_explore_guides.py
           tests/test_postgres_stores.py tests/test_warehouse.py tests/test_security.py
-          tests/test_auth_second_factor.py
+          tests/test_auth_second_factor.py tests/test_db_migrate.py tests/test_object_access.py
 
       # The whole code base may not lose coverage (the floor in pyproject.toml), and the lines a
       # pull request adds or changes must be at least 90 % covered.
@@ -151,7 +151,7 @@ jobs:
           enable-cache: true
 
       # Builds the images, deploys them as the server does, and checks health, cleanup, the
-      # DBeaver login, the mart load, the backup, the rollback and the edge limits
+      # DBeaver login, the API's own least-privilege login, the mart load, the backup, the rollback and the edge limits
       # (tests/vm/stack_test.sh).
       - name: Test the container deploy end to end
         timeout-minutes: 30

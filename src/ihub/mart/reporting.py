@@ -1,26 +1,25 @@
-"""Read-only queries that suggest publications and authors to people filing a quarterly report
-(ADR-019).
-"""
+"""Read-only queries that suggest publications and authors for quarterly reports (ADR-019)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, LiteralString
 
 from ihub.mart._duckdb import fetch
+from ihub.mart._sql import compose
 
-_COLUMNS = """
+_COLUMNS: Final = """
     SELECT DISTINCT p.publication_key, p.title, t.type_label, f.year_key, p.doi,
            p.primary_record_url
     FROM marts.fact_publication AS f
     JOIN marts.dim_publication AS p USING (publication_key)
     JOIN marts.dim_publication_type AS t USING (type_key)
 """
-_ORDER = " ORDER BY p.title, p.publication_key LIMIT ?"
+_ORDER: Final = " ORDER BY p.title, p.publication_key LIMIT ?"
 
 
-def _rows(db_path: Path, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
+def _rows(db_path: Path, sql: LiteralString, params: Sequence[Any]) -> list[dict[str, Any]]:
     keys = ("publication_key", "title", "type_label", "year", "doi", "url")
     return [dict(zip(keys, row, strict=True)) for row in fetch(db_path, sql, params)]
 
@@ -58,11 +57,14 @@ PLACEHOLDER_AUTHORS = ("No author listed", "Unknown author")
 
 
 def authors_named(db_path: Path, text: str, limit: int) -> list[dict[str, Any]]:
-    """Authors whose name contains ``text`` (given in lower case without accents): UNZA's first,
-    then names that start with it. One row per name, with an ORCID iD where one is known.
+    """Authors whose name contains ``text`` (given in lower case without accents).
+
+    UNZA's authors come first, then names that start with it. One row per name, with an
+    ORCID iD where one is known.
     """
     plain_name = "strip_accents(lower(author_name))"
-    sql = f"""
+    sql = compose(
+        """
         SELECT author_name, min(orcid_id) AS orcid, bool_or(is_unza_author) AS unza,
                bool_or(starts_with({plain_name}, ?)) AS starts
         FROM marts.dim_author
@@ -70,7 +72,9 @@ def authors_named(db_path: Path, text: str, limit: int) -> list[dict[str, Any]]:
         GROUP BY author_name
         ORDER BY unza DESC, starts DESC, author_name
         LIMIT ?
-    """
+    """,
+        plain_name=plain_name,
+    )
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     rows = fetch(db_path, sql, [text, f"%{escaped}%", list(PLACEHOLDER_AUTHORS), limit])
     return [

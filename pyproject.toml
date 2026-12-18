@@ -41,6 +41,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "diff-cover>=12.0.0",
     "pip-audit>=2.10.1",
+    "hypothesis>=6.177.1",
 ]
 pipeline = [
     "dbt-core>=1.8",
@@ -87,14 +88,11 @@ ignore = [
 "src/ihub/api/explore_routes.py" = ["ANN401", "D101", "D102"]
 "src/ihub/api/members.py" = ["PLR0913", "PLR0917"]
 "src/ihub/api/routes.py" = ["C901", "PLR0913", "PLR0915", "PLR0917"]
-"src/ihub/auth/api.py" = ["C901", "D101", "D102", "S105"]
 "src/ihub/auth/config.py" = ["D102"]
 "src/ihub/auth/email_codes.py" = ["D102"]
 "src/ihub/auth/google.py" = ["ANN401", "D102", "PLR2004", "S105"]
-"src/ihub/auth/models.py" = ["D102"]
 "src/ihub/auth/postgres_store.py" = ["D102"]
 "src/ihub/auth/profile.py" = ["PLR2004"]
-"src/ihub/auth/service.py" = ["D102", "PLR2004"]
 "src/ihub/auth/sqlite_store.py" = ["D102", "S608"]
 "src/ihub/auth/store.py" = ["D102"]
 "src/ihub/auth/tokens.py" = ["D102", "D103"]
@@ -106,12 +104,7 @@ ignore = [
 "src/ihub/mail/__main__.py" = ["D103"]
 "src/ihub/mail/registry.py" = ["D103"]
 "src/ihub/mail/transport.py" = ["D102"]
-"src/ihub/mart/coverage.py" = ["PLR0917", "S608"]
-"src/ihub/mart/explore.py" = ["ANN401", "C901", "D101", "D102", "D103", "PLR2004", "S608", "TRY301"]
 "src/ihub/mart/explore_guides.py" = ["ANN401", "D101"]
-"src/ihub/mart/publication_matching.py" = ["D205", "S608"]
-"src/ihub/mart/reporting.py" = ["D205", "S608"]
-"src/ihub/reporting/api.py" = ["C901", "D101", "D103", "D205", "PLR0913", "PLR0915", "PLR0917"]
 "src/ihub/reporting/charts.py" = ["ANN001", "ANN003", "ANN202"]
 "src/ihub/reporting/export_docx.py" = ["ANN202", "C901", "D103", "PLR0912"]
 "src/ihub/reporting/export_pdf.py" = ["ANN001", "D103"]
@@ -128,7 +121,6 @@ ignore = [
 "src/ihub/reporting/store.py" = ["D101", "D102"]
 "src/ihub/reporting/suggestions.py" = ["D101", "D205", "PLR2004"]
 "src/ihub/reporting/summary.py" = ["D103", "PLR2004"]
-"src/ihub/settings.py" = ["D101", "D103"]
 "src/ihub/staff/attribution.py" = ["C901", "PLR0912", "PLR0915"]
 "src/ihub/staff/matching.py" = ["PLR0911", "PLR2004"]
 "src/ihub/staff/names.py" = ["D102"]
@@ -176,6 +168,10 @@ ignore = [
 "tests/test_unza_staff.py" = ["PT018"]
 "tests/test_warehouse.py" = ["PT018"]
 "tests/test_workspace.py" = ["PT018"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI declares dependencies as parameter defaults; they are markers, not shared state.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Security"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

@@ -7,7 +7,8 @@
 #
 # 1. build the images ihub-api:<commit> and ihub-web:<commit> from the source;
 # 2. install the stack's configuration (compose.yaml, Nginx, PostgreSQL init) beside the
-#    running one, then switch to it and start the new containers;
+#    running one, then switch to it, prepare the database (the migrate job: schemas and the
+#    API's own login, ADR-032) and start the new containers;
 # 3. wait until every container reports healthy; if one does not, go back to the previous
 #    configuration and images and fail;
 #    then say which private files (student extracts, staff roster) the api can read;
@@ -109,7 +110,10 @@ switch_config() { # switch_config <from> <to-previous>
 
 log "Starting $short (was ${previous_tag:0:12})"
 switch_config "$staged"
-if ! compose up --detach --remove-orphans --wait --wait-timeout "$WAIT_SECONDS"; then
+# The schemas and the API's login are ready before the API starts; the job only adds what is
+# missing and resets the login's privileges, so it is safe to run on every deploy.
+migrate() { compose --profile jobs run --rm --no-TTY migrate 2>&1 | sed 's/^/    migrate: /'; }
+if ! { migrate && compose up --detach --remove-orphans --wait --wait-timeout "$WAIT_SECONDS"; }; then
   log "The new containers are not healthy"
   compose ps --all || true
   for service in api web nginx; do

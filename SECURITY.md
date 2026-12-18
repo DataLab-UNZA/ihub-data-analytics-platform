@@ -21,7 +21,7 @@ Only the newest commit of `main` is supported. It is what runs on the server and
 | Google sign-in client secret (`IHUB_GOOGLE_CLIENT_SECRET`) | Google Cloud Console → APIs & Services → Credentials → the OAuth client → Reset secret | `/etc/ihub/api.env` on the server, the `production` environment secret |
 | Gmail app password (`IHUB_SMTP_PASSWORD`) | Google Account → Security → App passwords: delete the old one, create a new one | `/etc/ihub/api.env`, the `production` environment secret |
 | Token signing secret (`IHUB_AUTH_SECRET`) | `openssl rand -base64 48` | `/etc/ihub/api.env`; everyone signs in again |
-| PostgreSQL passwords | `ALTER ROLE ... PASSWORD` as the owner | `/etc/ihub/postgres.env` and `/etc/ihub/api.env` |
+| PostgreSQL passwords | `ALTER ROLE ... PASSWORD` as the owner; for `ihub_app`, change `IHUB_APP_DB_PASSWORD` and the URL in `api.env` together and deploy (the `migrate` job sets it) | `/etc/ihub/postgres.env`, `owner.env` and `api.env` |
 | Deploy SSH key (`VM_SSH_KEY`) | New key pair; `install.sh --deploy-key` with the new public half | The repository secret |
 
 After changing a value on the server, restart the containers that read it: `sudo docker compose --project-directory /opt/ihub/stack --project-name ihub up --detach --force-recreate api web`.
