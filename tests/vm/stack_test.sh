@@ -238,7 +238,11 @@ cosign signing-config create --out "$work/offline-signing.json" >/dev/null 2>&1 
 publish() { # publish <commit> [key]: the running images as <commit>, signed with <key> if given
   local image digest
   for image in ihub-api ihub-web; do
-    docker tag "$image:$sha_a" "$registry/$image:$1"
+    # A label naming the commit gives each test release its own digest, as a real build does.
+    # A signature belongs to a digest, so with one shared digest, signing one test release would
+    # sign them all.
+    printf 'FROM %s\nLABEL org.opencontainers.image.revision=%s\n' "$image:$sha_a" "$1" |
+      docker build --quiet --tag "$registry/$image:$1" - >/dev/null
     docker push --quiet "$registry/$image:$1" >/dev/null
     # The digest the test registry gave it: the image also lists others, such as its local name.
     digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
