@@ -21,9 +21,9 @@ The work that takes iHub from a working prototype to a production service: the g
 | M4 | Web: Content-Security-Policy, stricter CSRF checks, preview pages hidden | 9, 13, 16, 17 | Done | [DataLab-UNZA/ihub-data-analytics-platform#101](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/101), self-rated 10/10 |
 | M5 | Second factor (TOTP) for sensitive roles, session list and revocation, safer emails | 3, 4, 5, 9, 11, 14 | Done | [DataLab-UNZA/ihub-data-analytics-platform#102](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/102), self-rated 10/10; [ADR-031](../decisions/ADR-031-two-step-sign-in.md) |
 | M6 | Least privilege for data: app database login, route and object authorisation tests, query fuzzing | 8, 9, 13, 14 | Done | [DataLab-UNZA/ihub-data-analytics-platform#103](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/103), self-rated 10/10; [ADR-032](../decisions/ADR-032-least-privilege-for-data.md) |
-| M7 | Upload safety: photos re-encoded, PDFs read in a sandbox | 20 | In review | [DataLab-UNZA/ihub-data-analytics-platform#104](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/104), self-rated 10/10; [ADR-033](../decisions/ADR-033-upload-safety.md) |
-| M8 | Images built once in CI, scanned, signed and pulled by the server; `ihub-ship` in the repository | 6, 15, 20 | Next | |
-| M9 | Cloud Run back as an HTTPS standby, redeployed with every release | 1, 2, 14, 18 | | |
+| M7 | Upload safety: photos re-encoded, PDFs read in a sandbox | 20 | Done | [DataLab-UNZA/ihub-data-analytics-platform#104](https://github.com/DataLab-UNZA/ihub-data-analytics-platform/pull/104), self-rated 10/10; [ADR-033](../decisions/ADR-033-upload-safety.md) |
+| M8 | Images built once in CI, scanned, signed and pulled by the server; `ihub-ship` in the repository | 6, 15, 20 | In review | [ADR-034](../decisions/ADR-034-images-built-in-ci-signed-and-pulled.md); `deploy/vm/deploy.sh` is the ship script (pull, with `build` as the fallback); the Artifact Registry push moves to M9 |
+| M9 | Cloud Run back as an HTTPS standby, redeployed with every release; images also pushed to Artifact Registry | 1, 2, 14, 18 | Next | |
 | M10 | Backups: restore drill, encrypted immutable off-site copies | 6 | | |
 | M11 | Request IDs, security event page, uptime alerts, incident response guide | 14 | | |
 | M12 | Browser tests (Playwright) in CI | 9, 13, 16, 17 | | |
@@ -32,7 +32,7 @@ The work that takes iHub from a working prototype to a production service: the g
 
 ## Hotfixes between modules
 
-- **Deploy time limit (December 2026):** the "Deploy to VM" job may now run for GitHub's maximum of 6 hours instead of 45 minutes, because building the images on the server's slow disk can take longer than 45 minutes. M8 brings it back down.
+- **Deploy time limit (December 2026):** the "Deploy to VM" job may now run for GitHub's maximum of 6 hours instead of 45 minutes, because building the images on the server's slow disk can take longer than 45 minutes. M8 brought it back down to 30 minutes, except for a deploy that builds on the server by hand.
 
 ## If the work stops part-way
 

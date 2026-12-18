@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Builds and starts one commit of iHub as containers (ADR-024). It is not kept on the server:
+# Starts one commit of iHub as containers (ADR-024, ADR-034). It is not kept on the server:
 # ihub-deploy unpacks the commit into a temporary folder and runs this copy from it, and
 # deletes the folder afterwards, so no source code stays on the server.
 #
-#   deploy.sh <40-character commit> <unpacked source folder>
+#   deploy.sh <40-character commit> <unpacked source folder> [pull|build]
 #
-# 1. build the images ihub-api:<commit> and ihub-web:<commit> from the source;
+# 1. get the images ihub-api:<commit> and ihub-web:<commit>:
+#    pull (the default): the images GitHub built, scanned and signed (.github/workflows/
+#      images.yml). cosign checks that each was signed by that workflow, on main, of this
+#      repository, for this commit; only then is it pulled, by the digest that was signed.
+#      An image that is missing or not signed that way stops the deploy before anything
+#      changes;
+#    build: build them here from the source, as before images were built in CI (slow);
 # 2. install the stack's configuration (compose.yaml, Nginx, PostgreSQL init) beside the
 #    running one, then switch to it, prepare the database (the migrate job: schemas and the
 #    API's own login, ADR-032) and start the new containers;
@@ -32,6 +38,12 @@ readonly WAIT_SECONDS=${IHUB_HEALTH_TIMEOUT:-300}
 readonly PROJECT=${IHUB_PROJECT:-ihub}
 readonly BUILDER=ihub
 readonly SOURCE_URL=https://github.com/DataLab-UNZA/ihub-data-analytics-platform
+readonly MODE=${3:-pull}
+readonly REPO_SLUG=DataLab-UNZA/ihub-data-analytics-platform
+readonly REGISTRY=${IHUB_REGISTRY:-ghcr.io/datalab-unza}
+# Who may have signed an image: GitHub's OIDC issuer, for the Images workflow on main.
+readonly SIGNER=https://github.com/$REPO_SLUG/.github/workflows/images.yml@refs/heads/main
+readonly ISSUER=https://token.actions.githubusercontent.com
 
 log() { printf '==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -43,6 +55,7 @@ die() {
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || die "usage: deploy.sh <40-character commit> <source folder>"
 [[ -d $SRC && -f $SRC/Dockerfile.api && -f $SRC/web/Dockerfile ]] || die "no iHub source in $SRC"
 [[ $WAIT_SECONDS =~ ^[1-9][0-9]*$ ]] || die "IHUB_HEALTH_TIMEOUT must be a number of seconds"
+[[ $MODE == pull || $MODE == build ]] || die "the image source must be pull or build, not '$MODE'"
 for name in api web postgres; do
   [[ -r $CONF_DIR/$name.env ]] || die "missing $CONF_DIR/$name.env (run install.sh first)"
 done
@@ -57,10 +70,17 @@ compose() { docker compose --project-name "$PROJECT" --project-directory "$STACK
 tag_of() { sed -n 's/^IHUB_TAG=//p' "$1/.env" 2>/dev/null || true; }
 
 # --- 1. Images ------------------------------------------------------------------------------
-log "Building images for $short"
-mkdir -p "$SRC/data" # Dockerfile.api copies it; the data itself is mounted, never built in
-docker buildx inspect "$BUILDER" >/dev/null 2>&1 ||
-  docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
+forget_build() { docker buildx prune --builder "$BUILDER" --all --force >/dev/null 2>&1 || true; }
+
+build_images() {
+  log "Building images for $short"
+  mkdir -p "$SRC/data" # Dockerfile.api copies it; the data itself is mounted, never built in
+  docker buildx inspect "$BUILDER" >/dev/null 2>&1 ||
+    docker buildx create --name "$BUILDER" --driver docker-container >/dev/null
+  trap forget_build EXIT # the cache holds source code, even when a build fails
+  build ihub-api "$SRC" -f "$SRC/Dockerfile.api"
+  build ihub-web "$SRC/web"
+}
 build() { # build <image> <context> [docker build options...]
   local image=$1 context=$2
   shift 2
@@ -70,10 +90,54 @@ build() { # build <image> <context> [docker build options...]
     -t "$image:$SHA" "$@" "$context" >/dev/null
   note "$image:$short"
 }
-forget_build() { docker buildx prune --builder "$BUILDER" --all --force >/dev/null 2>&1 || true; }
-trap forget_build EXIT # the cache holds source code, even when a build fails
-build ihub-api "$SRC" -f "$SRC/Dockerfile.api"
-build ihub-web "$SRC/web"
+
+# The checks a signature must pass. IHUB_TEST_COSIGN_KEY is for tests/vm/stack_test.sh only:
+# a local key and registry, with no transparency log. ihub-deploy never sets it.
+verify_options() {
+  if [[ -n ${IHUB_TEST_COSIGN_KEY:-} ]]; then
+    printf '%s\n' --key "$IHUB_TEST_COSIGN_KEY" --rekor-threshold=0 --timestamp-threshold=0 \
+      --allow-http-registry=true
+  else
+    printf '%s\n' --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
+      --certificate-github-workflow-repository "$REPO_SLUG" --certificate-github-workflow-sha "$SHA"
+  fi
+}
+pull_images() {
+  log "Pulling signed images for $short"
+  local options
+  mapfile -t options < <(verify_options)
+  for image in ihub-api ihub-web; do
+    pull "$image" "${options[@]}"
+  done
+}
+pull() { # pull <image> <cosign verify options...>
+  local image=$1 answer digest
+  shift
+  answer=$(cosign verify "$@" --output json "$REGISTRY/$image:$SHA" 2>"$SRC/cosign.log") || {
+    sed 's/^/    cosign: /' "$SRC/cosign.log" >&2
+    die "$REGISTRY/$image:$short is missing or not signed by iHub's Images workflow for this commit; nothing was changed"
+  }
+  # The digest that was signed: the image is pulled by it, so the tag cannot be moved between
+  # the check and the pull.
+  digest=$(jq -r 'first(.[].critical.image."docker-manifest-digest")' <<<"$answer")
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die "cosign gave no digest for $image"
+  docker pull --quiet "$REGISTRY/$image@$digest" >/dev/null || die "could not pull $image@$digest"
+  docker tag "$REGISTRY/$image@$digest" "$image:$SHA"
+  docker image rm "$REGISTRY/$image@$digest" >/dev/null 2>&1 || true # the image stays, as $image:$SHA
+  note "$image:$short (${digest:0:19}, signed)"
+}
+
+if [[ $MODE == build ]]; then
+  build_images
+elif command -v cosign >/dev/null; then
+  pull_images
+else
+  # A server installed before ADR-034 has no cosign until install.sh runs again: build, as it
+  # always did, and say so on the GitHub run's summary page.
+  printf '::warning title=Images built on the server::%s\n' \
+    "cosign is not installed, so the signed images could not be checked; run install.sh again"
+  build_images
+fi
 
 # --- 2. Configuration -----------------------------------------------------------------------
 previous_tag=$(tag_of "$STACK_DIR")

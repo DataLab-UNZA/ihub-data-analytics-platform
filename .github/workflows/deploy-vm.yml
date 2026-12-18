@@ -1,9 +1,12 @@
-# Deploy to the VM (ADR-024), the only automatic deploy: every push to main is deployed once
-# CI has passed on it. The runner checks out the commit and streams its source over SSH to
-# the server's deploy command (the only thing the deploy key may run), which builds the
-# images on the server, starts the containers, switches back if they are not healthy, and
-# deletes the source and the build cache: only images and containers stay on the server.
-# Every run skips itself until VM_HOST is set.
+# Deploy to the VM (ADR-024, ADR-034), the only automatic deploy: every push to main is
+# deployed once CI has passed on it and the Images workflow has built, scanned and signed its
+# images; the weekly image rebuild is deployed the same way. The runner checks out the commit
+# and streams its source over SSH to the server's deploy command (the only thing the deploy
+# key may run). The server checks each image's signature, pulls it, starts the containers,
+# switches back if they are not healthy, and deletes the source: only images and containers
+# stay on the server. Run by hand with "build" ticked, the server builds the images itself
+# instead (slow; for when the Images workflow cannot run). Every run skips itself until
+# VM_HOST is set.
 #
 # Settings (repository → Settings → Secrets and variables → Actions):
 #   variables: VM_HOST (server IP or domain), VM_SSH_PORT (e.g. 4422), VM_PUBLIC_URL (optional)
@@ -14,7 +17,7 @@ name: Deploy to VM
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [Images]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -23,6 +26,11 @@ on:
         description: "Commit to deploy (leave empty for the latest main; use an older commit to roll back)"
         required: false
         type: string
+      build:
+        description: "Build the images on the server instead of pulling the signed ones (slow)"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy-vm
@@ -34,13 +42,14 @@ permissions:
 jobs:
   deploy:
     name: deploy
-    # Automatic runs: only for a push to main of this repository whose CI passed (never for
-    # pull requests or forks).
+    # Automatic runs: only when this repository's Images workflow succeeded on main (it runs
+    # only after CI passed on a push, or for the weekly rebuild; never for pull requests or
+    # forks).
     if: >-
       vars.VM_HOST != '' &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     environment:
@@ -48,11 +57,11 @@ jobs:
       url: ${{ vars.VM_PUBLIC_URL || format('http://{0}', vars.VM_HOST) }}
     env:
       REF: ${{ inputs.ref || github.event.workflow_run.head_sha || github.sha }}
-    # GitHub's maximum for a job on its own runners (6 hours). The images are built on the
-    # server's slow disk, which can take well over an hour; a deploy cut off part-way
-    # leaves the old release running and has to start again from the beginning. M8 of
-    # docs/hardening/PLAN.md builds the images in CI instead, and brings this back down.
-    timeout-minutes: 360
+      IMAGES: ${{ inputs.build && 'build' || 'pull' }}
+    # Pulling signed images takes minutes. Building on the server's slow disk can take well
+    # over an hour, so a run that builds may use GitHub's maximum (6 hours); a deploy cut off
+    # part-way leaves the old release running.
+    timeout-minutes: ${{ inputs.build && 360 || 30 }}
     steps:
       - name: Check the commit name
         run: |
@@ -103,12 +112,16 @@ jobs:
           PORT: ${{ vars.VM_SSH_PORT || '22' }}
         run: |
           sha="$(git rev-parse HEAD)"
-          # The commit's source goes in as a .tar.gz; the key's forced command (ihub-deploy)
-          # reads the commit name, builds, starts and cleans up. Nothing else can run.
+          # The commit's source goes in as a .tar.gz (the stack's configuration comes from it);
+          # the key's forced command (ihub-deploy) reads the commit name and how to get the
+          # images, checks and pulls them (or builds them), starts and cleans up. Nothing else
+          # can run. A pull is the default, so the commit alone is sent for it.
+          command="$sha"
+          if [ "$IMAGES" = build ]; then command="$sha build"; fi
           git archive --format=tar --prefix=src/ "$sha" | gzip -9 |
             ssh -i ~/.ssh/id_vm -p "$PORT" -o StrictHostKeyChecking=yes -o BatchMode=yes \
-              -o ServerAliveInterval=30 "ihub@$HOST" "$sha"
-          echo "Deployed \`$sha\` to the VM." >> "$GITHUB_STEP_SUMMARY"
+              -o ServerAliveInterval=30 "ihub@$HOST" "$command"
+          echo "Deployed \`$sha\` to the VM (images: $IMAGES)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check the site answers
         if: steps.newest.outputs.deploy != 'false'

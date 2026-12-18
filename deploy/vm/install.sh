@@ -14,7 +14,8 @@
 #                               sign in as ihub; the key can run /usr/local/sbin/ihub-deploy
 #                               and nothing else
 #
-# It installs Docker Engine from Docker's own repository; creates the ihub user (allowed to
+# It installs Docker Engine from Docker's own repository and cosign (pinned, to check image
+# signatures, ADR-034); creates the ihub user (allowed to
 # run Docker) and its folders; writes /etc/ihub/*.env without overwriting them, generating
 # the database passwords and the sign-in secret on this server (the one change it makes: an
 # API still using the database owner's login is moved to its own login, ADR-032); installs the deploy command,
@@ -37,6 +38,9 @@ readonly BACKUP_DIR=/var/backups/ihub
 readonly CONF_DIR=/etc/ihub
 readonly APP_UID=10001 # the api image's user (Dockerfile.api)
 readonly DEPLOY_CMD=/usr/local/sbin/ihub-deploy
+readonly COSIGN_VERSION=v3.1.7
+readonly COSIGN_SHA256_AMD64=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
+readonly COSIGN_SHA256_ARM64=c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977
 readonly STATUS_CMD=/usr/local/bin/ihub-status
 readonly HARDEN_CMD=/usr/local/sbin/ihub-harden
 readonly CERT_CMD=/usr/local/sbin/ihub-cert
@@ -134,6 +138,29 @@ fi
 systemctl enable --quiet --now docker
 note "$(docker --version)"
 note "$(docker compose version)"
+
+# cosign checks the signature of every image before a deploy runs it (ADR-034). The release is
+# pinned by version and checksum (from the release's cosign_checksums.txt), so a changed
+# download is refused; a new version is a change to these lines.
+log "cosign $COSIGN_VERSION (image signatures)"
+cosign_arch=$(dpkg --print-architecture)
+case $cosign_arch in
+  amd64) cosign_sha256=$COSIGN_SHA256_AMD64 ;;
+  arm64) cosign_sha256=$COSIGN_SHA256_ARM64 ;;
+  *) die "no cosign checksum for $cosign_arch" ;;
+esac
+if [[ "$(cosign version 2>/dev/null | sed -n 's/^GitVersion: *//p')" != "$COSIGN_VERSION" ]]; then
+  cosign_tmp=$(mktemp)
+  curl -fsSL --retry 3 -o "$cosign_tmp" \
+    "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-$cosign_arch"
+  if ! printf '%s  %s\n' "$cosign_sha256" "$cosign_tmp" | sha256sum --check --status; then
+    rm -f "$cosign_tmp"
+    die "the cosign download does not match its checksum"
+  fi
+  install -m 755 "$cosign_tmp" /usr/local/bin/cosign
+  rm -f "$cosign_tmp"
+fi
+note "$(cosign version 2>/dev/null | sed -n 's/^GitVersion: *//p')"
 
 # The web image build needs about 2 GB of memory; swap keeps a small server from running out.
 memory_kb="$(awk '/^MemTotal:/{print $2}' /proc/meminfo)"
