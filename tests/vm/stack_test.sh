@@ -231,14 +231,19 @@ done
 (cd "$work" && COSIGN_PASSWORD='' cosign generate-key-pair --output-key-prefix trusted >/dev/null 2>&1 &&
   COSIGN_PASSWORD='' cosign generate-key-pair --output-key-prefix other >/dev/null 2>&1) ||
   fail "cosign could not make test keys"
+# A signing config that names no services: the test signs with a local key and writes no
+# transparency-log entry (cosign 3 refuses --tlog-upload=false in favour of this).
+cosign signing-config create --out "$work/offline-signing.json" >/dev/null 2>&1 ||
+  fail "cosign could not write an offline signing config"
 publish() { # publish <commit> [key]: the running images as <commit>, signed with <key> if given
   local image digest
   for image in ihub-api ihub-web; do
     docker tag "$image:$sha_a" "$registry/$image:$1"
     docker push --quiet "$registry/$image:$1" >/dev/null
     digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/$image:$1")
-    [[ -z ${2:-} ]] || COSIGN_PASSWORD='' cosign sign --yes --key "$work/$2.key" --tlog-upload=false \
-      --allow-http-registry=true "$digest" >/dev/null 2>&1 || fail "cosign could not sign $image"
+    [[ -z ${2:-} ]] || COSIGN_PASSWORD='' cosign sign --yes --key "$work/$2.key" \
+      --signing-config "$work/offline-signing.json" --allow-http-registry=true "$digest" \
+      >"$work/sign.log" 2>&1 || { cat "$work/sign.log" >&2; fail "cosign could not sign $image"; }
   done
 }
 publish "$sha_c" trusted

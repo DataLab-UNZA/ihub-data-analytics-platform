@@ -3,9 +3,10 @@
 # Built from the web/ directory by .github/workflows/images.yml (ADR-034), or by
 # deploy/vm/deploy.sh --build on the server. See docs/DEPLOYMENT.md.
 
-# Node.js 20, pinned by digest so every build starts from the same bytes; Dependabot moves the
-# digest when the image is rebuilt with fixes (.github/dependabot.yml).
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS base
+# Node.js 24, the long-term release (20 is past its end of life and no longer gets fixes), pinned
+# by digest so every build starts from the same bytes; Dependabot moves the digest when the image
+# is rebuilt with fixes (.github/dependabot.yml).
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS base
 
 # 1. Install dependencies exactly as locked.
 FROM base AS deps
