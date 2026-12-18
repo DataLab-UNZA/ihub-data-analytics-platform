@@ -233,7 +233,8 @@ def test_nothing_copied_into_an_image_can_hold_the_demo() -> None:
     sources = {source for line in copied for source in line}
     assert sources == {"pyproject.toml", "uv.lock", "README.md", "src", "data"}
     deploy = (ROOT / "deploy" / "vm" / "deploy.sh").read_text()
-    assert re.search(r'^build ihub-web "\$SRC/web"$', deploy, re.MULTILINE)  # built from web/ only
+    # The web image is built from web/ only.
+    assert re.search(r'^\s*build ihub-web "\$SRC/web"$', deploy, re.MULTILINE)
     assert not list((ROOT / "web" / "src").rglob("*reporting_demo*"))
     for folder in ("src", "web/src", "deploy", ".github"):
         for path in (ROOT / folder).rglob("*"):

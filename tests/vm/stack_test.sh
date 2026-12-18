@@ -13,6 +13,9 @@
 #   4. the research mart loads into PostgreSQL from inside the api image;
 #   5. the backup job writes a dump pg_restore can read;
 #   6. a release that does not become healthy is undone and the previous one keeps running;
+#      a release is pulled only when cosign finds it signed with the trusted key, by its
+#      signed digest; a missing, unsigned or wrongly signed one changes nothing (ADR-034,
+#      M8: a local registry and key stand in for GitHub's registry and keyless signing);
 #   7. "ihub-deploy refresh-data" (what GitHub's Pipeline asks for) installs the newest data
 #      release from GitHub, and any other word is refused;
 #   8. the edge holds (ADR-028, M1): every container has memory, CPU and process limits and
@@ -48,7 +51,9 @@ fail() {
 compose() { docker compose --project-name "$IHUB_PROJECT" --project-directory "$IHUB_STACK_DIR" -f "$IHUB_STACK_DIR/compose.yaml" "$@"; }
 cleanup() {
   [[ ! -f $IHUB_STACK_DIR/compose.yaml ]] || compose --profile jobs down --volumes --remove-orphans >/dev/null 2>&1 || true
-  docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^ihub-(api|web):(${sha_a:-x}|${sha_b:-x})$" |
+  docker rm --force "$IHUB_PROJECT-registry" >/dev/null 2>&1 || true
+  docker image ls --format '{{.Repository}}:{{.Tag}}' |
+    grep -E "^(localhost:[0-9]+/)?ihub-(api|web):(${sha_a:-x}|${sha_b:-x}|${sha_c:-x}|${sha_d:-x}|${sha_e:-x})$" |
     xargs -r docker image rm >/dev/null 2>&1 || true
   # Files the containers wrote belong to their users; a throwaway container removes them.
   docker run --rm -v "$work:/w" alpine:3.22 rm -rf /w/data /w/backups /w/logs >/dev/null 2>&1 || true
@@ -61,7 +66,7 @@ bundle() {
   (cd "$repo" && git ls-files -z --cached --others --exclude-standard |
     tar --null --ignore-failed-read -T - --transform 's,^,src/,' -czf - 2>/dev/null)
 }
-deploy() { bundle | TMPDIR=$SRC_TMP "$repo/deploy/vm/ihub-deploy" "$1"; }
+deploy() { bundle | TMPDIR=$SRC_TMP "$repo/deploy/vm/ihub-deploy" "$@"; }
 running_tag() { compose ps --format '{{.Image}}' api | sed 's/^ihub-api://'; }
 
 mkdir -p "$IHUB_CONF_DIR" "$IHUB_DATA_DIR/data" "$IHUB_DATA_DIR/private/students" "$IHUB_BACKUP_DIR" "$SRC_TMP" \
@@ -116,7 +121,7 @@ sha_a=$(printf 'a%.0s' {1..40})
 sha_b=$(printf 'b%.0s' {1..40})
 
 # --- 1. First deploy -------------------------------------------------------------------------
-deploy "$sha_a" | tee "$work/first.log"
+deploy "$sha_a" build | tee "$work/first.log"
 curl -fsS "$BASE/nginx-health" >/dev/null || fail "Nginx does not answer"
 health=$(curl -fsS "$BASE/healthz")
 [[ $(jq -r .status <<<"$health") == ok && $(jq -r .mart_available <<<"$health") == true ]] ||
@@ -200,7 +205,7 @@ grep -q 'TABLE DATA marts fact_publication' <<<"$contents" || fail "the backup d
 pass "the backup is a dump pg_restore can read"
 
 # --- 6. A release that is not healthy in time is undone ----------------------------------------
-if IHUB_HEALTH_TIMEOUT=1 deploy "$sha_b" >"$work/failed.log" 2>&1; then
+if IHUB_HEALTH_TIMEOUT=1 deploy "$sha_b" build >"$work/failed.log" 2>&1; then
   fail "a release that was not healthy in time was kept"
 fi
 grep -q "Switching back to ${sha_a:0:12}" "$work/failed.log" || fail "the deploy did not switch back: $(tail "$work/failed.log")"
@@ -210,6 +215,62 @@ compose up --detach --wait --wait-timeout 300 >/dev/null
 [[ -z $(ls -A "$SRC_TMP") ]] || fail "the failed deploy left source code behind"
 curl -fsS "$BASE/healthz" >/dev/null || fail "the previous release is not serving"
 pass "an unhealthy release is undone, its images removed, and the previous one serves"
+
+# --- 6b. Only signed images are pulled (ADR-034) -------------------------------------------------
+# The running release's images are pushed to a local registry under new commit names: one
+# signed with the trusted key, one unsigned, one signed with another key.
+sha_c=$(printf 'c%.0s' {1..40})
+sha_d=$(printf 'd%.0s' {1..40})
+sha_e=$(printf 'e%.0s' {1..40})
+registry=localhost:${IHUB_TEST_REGISTRY_PORT:-15000}
+docker run --detach --name "$IHUB_PROJECT-registry" -p "127.0.0.1:${registry#*:}:5000" registry:3 >/dev/null
+for _ in {1..30}; do
+  if curl -fsS "http://$registry/v2/" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+(cd "$work" && COSIGN_PASSWORD='' cosign generate-key-pair --output-key-prefix trusted >/dev/null 2>&1 &&
+  COSIGN_PASSWORD='' cosign generate-key-pair --output-key-prefix other >/dev/null 2>&1) ||
+  fail "cosign could not make test keys"
+# A signing config that names no services: the test signs with a local key and writes no
+# transparency-log entry (cosign 3 refuses --tlog-upload=false in favour of this).
+cosign signing-config create --out "$work/offline-signing.json" >/dev/null 2>&1 ||
+  fail "cosign could not write an offline signing config"
+publish() { # publish <commit> [key]: the running images as <commit>, signed with <key> if given
+  local image digest
+  for image in ihub-api ihub-web; do
+    # A label naming the commit gives each test release its own digest, as a real build does.
+    # A signature belongs to a digest, so with one shared digest, signing one test release would
+    # sign them all.
+    printf 'FROM %s\nLABEL org.opencontainers.image.revision=%s\n' "$image:$sha_a" "$1" |
+      docker build --quiet --tag "$registry/$image:$1" - >/dev/null
+    docker push --quiet "$registry/$image:$1" >/dev/null
+    # The digest the test registry gave it: the image also lists others, such as its local name.
+    digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+      "$registry/$image:$1")
+    digest=$(grep -m1 "^$registry/$image@" <<<"$digest") || fail "no registry digest for $image"
+    [[ -z ${2:-} ]] || COSIGN_PASSWORD='' cosign sign --yes --key "$work/$2.key" \
+      --signing-config "$work/offline-signing.json" --allow-http-registry=true "$digest" \
+      >"$work/sign.log" 2>&1 || { cat "$work/sign.log" >&2; fail "cosign could not sign $image"; }
+  done
+}
+publish "$sha_c" trusted
+publish "$sha_d"
+publish "$sha_e" other
+pulled() { IHUB_REGISTRY=$registry IHUB_TEST_COSIGN_KEY=$work/trusted.pub deploy "$@"; }
+for refused in "$sha_d" "$sha_e" "$(printf 'f%.0s' {1..40})"; do
+  if pulled "$refused" >"$work/refused.log" 2>&1; then fail "a release with no trusted signature was deployed"; fi
+  grep -q "not signed by iHub's Images workflow" "$work/refused.log" ||
+    fail "the refusal does not say why: $(tail -n 3 "$work/refused.log")"
+  [[ $(running_tag) == "$sha_a" ]] || fail "a refused release changed what is running"
+done
+pass "an unsigned, wrongly signed or missing release is refused and nothing changes"
+pulled "$sha_c" pull | tee "$work/pulled.log"
+grep -q "ihub-api:${sha_c:0:12} (sha256:.*, signed)" "$work/pulled.log" || fail "the deploy did not say it pulled a signed image"
+! grep -q "Building images" "$work/pulled.log" || fail "a pull deploy built images"
+[[ $(running_tag) == "$sha_c" ]] || fail "the signed release is not the one running"
+curl -fsS "$BASE/healthz" >/dev/null || fail "the pulled release is not serving"
+[[ -z $(ls -A "$SRC_TMP") ]] || fail "the pull deploy left source code behind"
+pass "a release signed with the trusted key is pulled by its signed digest and serves"
 
 # --- 7. GitHub's data refresh -----------------------------------------------------------------
 if "$repo/deploy/vm/ihub-deploy" "rm -rf /" </dev/null >/dev/null 2>&1; then

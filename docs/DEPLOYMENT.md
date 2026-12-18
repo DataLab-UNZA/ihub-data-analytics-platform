@@ -1,6 +1,6 @@
 # Deployment
 
-iHub runs on one Ubuntu virtual machine, in Docker containers, with PostgreSQL. It is the only place the app runs: Google Cloud Run was retired on December 14, 2026 ([ADR-025](decisions/ADR-025-retire-cloud-run.md), which also says how to bring it back). The design is in [ADR-024](decisions/ADR-024-containers-and-postgresql-on-the-vm.md). Every merge to `main` goes live on the server by itself once CI has passed.
+iHub runs on one Ubuntu virtual machine, in Docker containers, with PostgreSQL. It is the only place the app runs: Google Cloud Run was retired on December 14, 2026 ([ADR-025](decisions/ADR-025-retire-cloud-run.md), which also says how to bring it back). The design is in [ADR-024](decisions/ADR-024-containers-and-postgresql-on-the-vm.md) and [ADR-034](decisions/ADR-034-images-built-in-ci-signed-and-pulled.md). Every merge to `main` goes live on the server by itself once CI has passed and its images are built, scanned and signed.
 
 - **Live app:** http://102.210.96.160 (HTTPS needs a domain name; see "HTTPS and Google sign-in")
 
@@ -9,9 +9,10 @@ browser ──► nginx :80 ──► web (Next.js :8080) ──► api (FastAPI
                                                         └── /var/lib/ihub/data/ihub.duckdb (read-only)
 DBeaver ──ssh tunnel──► 127.0.0.1:5432 (postgres, read-only login ihub_reader)
 
-merge to main ──► CI passes ──► Deploy to VM ──ssh: commit + source .tar.gz──► ihub-deploy on the VM:
-    unpack to a private temp folder ──► build ihub-api:<commit>, ihub-web:<commit> ──► compose up --wait
-    ──► healthy? keep : start the previous release again ──► delete the source, the build cache, old images
+merge to main ──► CI passes ──► Images: build, SBOM, Trivy, push to ghcr.io, cosign sign
+    ──► Deploy to VM ──ssh: commit + source .tar.gz──► ihub-deploy on the VM:
+    unpack the configuration ──► cosign verify, pull ihub-api and ihub-web by signed digest ──► compose up --wait
+    ──► healthy? keep : start the previous release again ──► delete the source and old images
 Pipeline published a data release ──ssh: refresh-data──► ihub-deploy: newest release, checked, swapped in,
     loaded into PostgreSQL (ihub-data.timer does the same daily at 05:00 UTC, in case that failed)
 Every day 01:30 UTC  ihub-backup.timer: pg_dump of the whole database, checked, 14 days kept
@@ -31,7 +32,7 @@ No source code stays on the server: only Docker images, containers, the settings
 | `/var/backups/ihub` | daily database dumps (root only) |
 | `/etc/ihub/api.env`, `web.env`, `postgres.env`, `owner.env` | settings and secrets (root-owned, readable by the `ihub` group only); `owner.env` holds the database owner's URL, used only by the `migrate` and `warehouse` jobs |
 
-Requirements: Ubuntu 22.04 or 24.04, 2 vCPUs, 4 GB of memory (the installer adds swap below that; the web build needs about 2 GB), 20 GB of disk.
+Requirements: Ubuntu 22.04 or 24.04, 2 vCPUs, 4 GB of memory (the installer adds swap below that; a fallback web build on the server needs about 2 GB), 20 GB of disk.
 
 ## 1. Sign in to the server with a key
 
@@ -104,7 +105,8 @@ Then delete `ihub_deploy` from your computer.
 | Workflow | When it runs | What it does |
 |---|---|---|
 | `CI` (`ci.yml`) | every PR and push to `main` | ruff and pytest (SQLite and PostgreSQL), `npm run lint`, `npm test` and `npm run build` for `web/`, shellcheck and the container deploy test (`tests/vm/stack_test.sh`); must pass before a PR can merge |
-| `Deploy to VM` (`deploy-vm.yml`) | push to `main` once CI passes; by hand | sends the commit to the server, which builds and starts its containers (below) |
+| `Images` (`images.yml`) | push to `main` once CI passes; Mondays 04:23 UTC; by hand | builds the api and web images, lists their contents (SBOM), stops on any fixable CRITICAL vulnerability (Trivy), pushes them to `ghcr.io/datalab-unza` and signs them with cosign ([ADR-034](decisions/ADR-034-images-built-in-ci-signed-and-pulled.md)) |
+| `Deploy to VM` (`deploy-vm.yml`) | once Images succeeds; by hand (tick **build** to build on the server instead) | sends the commit to the server, which checks the signatures, pulls the images and starts them (below) |
 | `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as the release `data-YYYY-MM-DD` (keeps the 5 newest), then asks the server to install it (`refresh-data`) |
 | `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release |
 
@@ -124,9 +126,9 @@ The `GCP_*` and `IHUB_*` variables and secrets still in GitHub, and its `product
 
 1. The runner checks out the commit and sends `git archive <commit> | gzip` over SSH, with the commit as the SSH command. The deploy key's `authorized_keys` entry forces `/usr/local/sbin/ihub-deploy` and sets `restrict` (no shell, forwarding or terminal).
 2. `ihub-deploy` checks the commit name, unpacks the source into a private temporary folder and runs that commit's `deploy/vm/deploy.sh`. The folder is deleted when it ends, whether the deploy worked or not.
-3. `deploy.sh` builds `ihub-api:<commit>` and `ihub-web:<commit>` with iHub's own BuildKit builder, while the live containers keep serving.
+3. `deploy.sh` gets `ihub-api:<commit>` and `ihub-web:<commit>` while the live containers keep serving. By default it runs `cosign verify` on `ghcr.io/datalab-unza/<image>:<commit>`, which must be signed by the Images workflow on `main` of this repository for this commit, then pulls the image by the digest that was signed. A missing or unsigned image stops the deploy before anything changes. With `build` (Run workflow with **build** ticked, or a server without cosign) it builds them with iHub's own BuildKit builder instead, which is slow.
 4. It installs the new `compose.yaml` and configuration (keeping the live one aside), runs `docker compose up --wait`, and waits up to `IHUB_HEALTH_TIMEOUT` seconds (300) for every container's health check.
-5. Healthy: it deletes every other `ihub-*` image and empties the build cache. Not healthy: it prints the containers' last log lines, starts the previous release again, deletes the new images, and fails, so the GitHub run is red.
+5. Healthy: it deletes every other `ihub-*` image and empties the build cache, if there is one. Not healthy: it prints the containers' last log lines, starts the previous release again, deletes the new images, and fails, so the GitHub run is red.
 
 ## Server hardening
 
@@ -178,7 +180,9 @@ Run from `/opt/ihub/stack` as `sudo -u ihub docker compose ...` (shown as `dc`):
 | Images on the server | `docker image ls` |
 | Roll back | Actions → Deploy to VM → Run workflow with the older commit |
 
-A damaged image is replaced by deploying again (Run workflow, same commit): the images are rebuilt from the source. Base images (`postgres`, `nginx`, `python`, `node`) are pulled fresh at each build, so a deploy also picks up their security patches.
+A damaged image is replaced by deploying again (Run workflow, same commit): the signed images are pulled again. The Images workflow rebuilds the images every Monday from the base images Dependabot keeps current (pinned by digest), and Deploy to VM then deploys them, so security patches arrive without a commit. The `postgres` and `nginx` images are pulled by `compose up`.
+
+**After the first Images run (once):** an organisation owner makes the `ihub-api` and `ihub-web` packages public (repository → Packages → the package → Package settings → Change visibility), so the server can pull them without a stored credential. **On a server installed before ADR-034:** run `sudo ./install.sh` once to install cosign; until then each deploy builds on the server and says so in a warning.
 
 ## Backups and restore
 

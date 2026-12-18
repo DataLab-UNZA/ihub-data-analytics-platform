@@ -25,8 +25,9 @@ files, backups, timers, disk).
 | `/var/log/ihub/edge/error.log` | requests Nginx refused, read by fail2ban (7 days kept) | Nginx |
 | `/etc/ihub/trusted-cidrs` | address ranges fail2ban never bans, one per line (optional) | a person |
 
-No source code is kept here: each deploy unpacks one commit into a temporary folder, builds the
-images and deletes the folder.
+No source code is kept here: each deploy unpacks one commit's configuration into a temporary
+folder, checks the signatures of the images GitHub built for it (`cosign`, in /usr/local/bin),
+pulls them, and deletes the folder. Only a deploy run with `build` builds the images here.
 
 ## What runs by itself
 

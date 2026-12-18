@@ -3,8 +3,12 @@
 # /usr/local/sbin/ihub-deploy. GitHub's deploy key may run this and nothing else (its
 # authorized_keys entry forces it). It does one of two things, named as the SSH command:
 #
-#   <40-character commit>  deploy that commit, whose source comes as a .tar.gz on standard input:
+#   <40-character commit> [pull|build]
+#                          deploy that commit, whose source comes as a .tar.gz on standard input:
 #                          git archive --prefix=src/ <commit> | gzip | ssh ihub@<server> <commit>
+#                          "pull" (the default) runs the images GitHub built and signed for the
+#                          commit, after checking the signature; "build" builds them here
+#                          instead, the slow fallback (ADR-034)
 #   refresh-data           install the newest data release now (the Pipeline runs it once it
 #                          has published one; ihub-data.timer runs it daily as a backup)
 #
@@ -19,7 +23,7 @@ die() {
   exit 1
 }
 
-request=${1:-${SSH_ORIGINAL_COMMAND:-}}
+request=${*:-${SSH_ORIGINAL_COMMAND:-}}
 [[ $(id -un) == "${IHUB_USER:-ihub}" ]] || die "run this as the ${IHUB_USER:-ihub} user"
 
 if [[ $request == refresh-data ]]; then
@@ -32,8 +36,11 @@ if [[ $request == refresh-data ]]; then
     -f "$stack/compose.yaml" --profile jobs run --rm --no-TTY warehouse
 fi
 
-sha=$request
+read -r sha mode extra <<<"$request" || true
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "name the full 40-character commit to deploy, or refresh-data"
+mode=${mode:-pull}
+[[ $mode == pull || $mode == build ]] || die "after the commit, say pull or build, not '$mode'"
+[[ -z ${extra:-} ]] || die "too many words: $request"
 [[ ! -t 0 ]] || die "send the commit's source as a .tar.gz on standard input"
 
 # The folder is private (mode 700); the files inside keep ordinary modes, because the
@@ -44,4 +51,4 @@ trap 'rm -rf "$src"' EXIT
 head -c "$MAX_BUNDLE" | tar -xz -C "$src" --strip-components=1 --no-same-owner ||
   die "the source bundle could not be unpacked"
 [[ -f $src/deploy/vm/deploy.sh ]] || die "the bundle has no deploy/vm/deploy.sh"
-bash "$src/deploy/vm/deploy.sh" "$sha" "$src"
+bash "$src/deploy/vm/deploy.sh" "$sha" "$src" "$mode"
