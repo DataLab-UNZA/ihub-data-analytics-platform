@@ -461,5 +461,9 @@ def test_without_mail_no_notice_is_attempted(h: Harness) -> None:
 def test_the_sign_in_code_email_warns_against_sharing_the_code() -> None:
     from ihub.auth.email_codes import sign_in_message
 
-    body = sign_in_message("a@unza.ac.zm", "ihub@unza.ac.zm", "123456", 10).get_content()
+    plain = sign_in_message("a@unza.ac.zm", "ihub@unza.ac.zm", "123456", 10).get_body(
+        preferencelist=("plain",)
+    )
+    assert plain is not None
+    body = plain.get_content()
     assert "iHub never asks for your code by phone, email or message." in body

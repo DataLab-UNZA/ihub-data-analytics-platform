@@ -169,7 +169,9 @@ def test_a_new_provider_plugs_in_by_name() -> None:
     transport = transport_from_settings(settings(ihub_mail_transport="Test-API"))
     assert transport is not None
     MailCodeSender(transport, "ihub@unza.ac.zm").send_sign_in_code("a@unza.ac.zm", "123456", 10)
-    assert sent[0]["To"] == "a@unza.ac.zm" and "123456" in sent[0].get_content()
+    plain = sent[0].get_body(preferencelist=("plain",))
+    assert plain is not None
+    assert sent[0]["To"] == "a@unza.ac.zm" and "123456" in plain.get_content()
 
 
 def test_sign_in_codes_go_through_the_configured_transport(tmp_path: Path) -> None:

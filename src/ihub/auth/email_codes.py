@@ -37,6 +37,7 @@ from ihub.auth.errors import (
 )
 from ihub.auth.models import EmailChallenge
 from ihub.auth.store import EmailChallengeRepository
+from ihub.mail.branding import add_sign_in_html
 from ihub.mail.transport import MailDeliveryError, MailTransport
 from ihub.security.events import SecurityEventBus
 
@@ -57,7 +58,7 @@ class EmailSender(Protocol):
 
 
 def sign_in_message(to: str, sender: str, code: str, valid_minutes: int) -> EmailMessage:
-    """The plain-text email that carries a sign-in code."""
+    """The email that carries a sign-in code: plain text, with a branded HTML alternative."""
     message = EmailMessage()
     message["Subject"] = "Your iHub sign-in code"
     message["From"] = sender
@@ -70,6 +71,7 @@ def sign_in_message(to: str, sender: str, code: str, valid_minutes: int) -> Emai
         "iHub never asks for your code by phone, email or message.\n\n"
         "iHub Analytics, University of Zambia\n"
     )
+    add_sign_in_html(message, code, valid_minutes)
     return message
 
 
