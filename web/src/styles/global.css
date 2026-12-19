@@ -1943,9 +1943,17 @@ a.bar-list__label {
   font-weight: 600;
 }
 
+/* The partners' logos on the image: a white plate keeps their own colours readable. */
 .auth__partners {
-  padding-top: 20px;
+  display: inline-flex;
+  margin-top: 28px;
+  padding: 16px 20px;
+  background: rgb(255 255 255 / 0.96);
+  color: #0a0a0a;
 }
+
+.auth__partners .partners__label { color: #5c5c5c; }
+.auth__partners .partners__logos i { background: #e0e0e0; }
 
 /* The University of Zambia and Infratel logos (src/components/brand/Partners.js), as on
    the iHub website. */
