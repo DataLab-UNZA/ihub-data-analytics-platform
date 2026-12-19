@@ -8,7 +8,8 @@
  *   4. App shell            9. Documentation pages (foundations, index)
  *   5. Layout grids        10. Responsive rules
  * Naming follows BEM: .block, .block__element, .block--modifier.
- * There are no animations or transitions: this is a dashboard.
+ * There are no animations or transitions in the dashboard; the sign-in screens have a few
+ * quiet ones (section 8), switched off for people who ask for reduced motion.
  */
 
 /* 1. Design tokens ------------------------------------------------- */
@@ -38,10 +39,16 @@
   --hover: #f4f7fa;
   --subtle: #fafafa;
   --auth-panel: #fdfcfa;
+  /* The iHub website's brand: one colour per data domain, and its ink. */
+  --c-research: #257de0;
+  --c-students: #00a888;
+  --c-staff: #c98500;
+  --c-learning: #6a4ce2;
+  --brand-ink: #0a0a0a;
+  --ease-out: cubic-bezier(0.19, 1, 0.22, 1); /* the website's easing, for sign-in motion */
   --shadow-bar: 0 2px 4px rgba(0, 0, 0, 0.04);
 
   --font-body: var(--font-inter), Inter, Helvetica, Arial, sans-serif;
-  --font-serif: var(--font-playfair), "Playfair Display", Georgia, "Times New Roman", serif;
   --font-display: var(--font-inter), Inter, Helvetica, Arial, sans-serif;
 
   /* Square corners everywhere (design decision, Nov 2026); only avatars are round. */
@@ -265,8 +272,40 @@ body:has(.app) {
   text-decoration: none;
 }
 
-.header__mark { width: 22px; height: 22px; fill: var(--primary); }
-.header__name { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+/* The IDA mark and word (src/components/brand/BrandMark.js), as on the iHub website. */
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: inherit;
+}
+
+.brand-mark__mark { width: 28px; height: 28px; flex-shrink: 0; }
+.brand-mark--lg .brand-mark__mark { width: 34px; height: 34px; }
+
+.brand-mark__word {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.brand-mark__name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 12px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.brand-mark__descriptor {
+  font-size: 8px;
+  line-height: 6px;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--muted);
+}
 
 .header__menu {
   flex: 1;
@@ -1856,9 +1895,11 @@ a.bar-list__label {
   background: var(--surface);
 }
 
-/* Sign-in: form panel on the left, image on the right (square, like the rest of the system). */
+/* Sign-in, in the look of the iHub website: Inter, black ink on white, hairlines, square
+   corners and headings set light then bold. The form is on the left; on the right a dark
+   panel shows the four data domains (hidden on small screens). */
 .auth {
-  font-family: var(--font-roboto), Roboto, Arial, sans-serif;
+  font-family: var(--font-body);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   min-height: 100vh;
@@ -1870,31 +1911,13 @@ a.bar-list__label {
   flex-direction: column;
   min-height: 100vh;
   padding: 32px 40px;
-  background: var(--auth-panel);
+  background: var(--surface);
 }
 
 .auth__brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-}
-
-.auth__mark {
-  width: 22px;
-  height: 22px;
-  fill: var(--primary);
-}
-
-.auth__brand-name {
-  font: 500 20px/1 var(--font-serif);
-  color: var(--primary);
-}
-
-.auth__brand-tag {
-  font-size: 10px;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
-  color: var(--muted);
+  color: var(--ink);
 }
 
 .auth__main {
@@ -1906,6 +1929,8 @@ a.bar-list__label {
 
 .auth__help {
   margin-top: 40px;
+  padding-top: 20px;
+  border-top: 1px solid var(--divider);
   text-align: center;
   font-size: 12px;
   color: var(--muted);
@@ -1913,11 +1938,13 @@ a.bar-list__label {
 
 .auth__help strong {
   color: var(--ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .auth__tagline {
-  font-size: 11px;
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
   color: var(--muted);
 }
 
@@ -1926,23 +1953,42 @@ a.bar-list__label {
   display: flex;
   align-items: flex-end;
   min-height: 100vh;
-  padding: 48px;
-  background:
-    linear-gradient(180deg, rgba(8, 20, 46, 0) 45%, rgba(8, 20, 46, 0.78) 100%),
-    #0b2a5b url("/img/sign-in-visual.jpg") center / cover no-repeat;
+  padding: 56px;
+  overflow: hidden;
+  background: var(--brand-ink);
   color: #fff;
 }
 
-.auth__visual-title {
-  font: 500 44px/1.1 var(--font-serif);
+/* The analytics image, darkened towards the foot so the text on it stays readable. */
+.auth__visual::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(10, 10, 10, 0) 35%, rgba(10, 10, 10, 0.86) 100%),
+    url("/img/sign-in-visual.jpg") center / cover no-repeat;
 }
+
+.auth__visual-text {
+  position: relative;
+}
+
+.auth__visual-title {
+  display: grid;
+  font-size: 44px;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+}
+
+.auth__visual-light { font-weight: 300; }
+.auth__visual-title strong { font-weight: 700; }
 
 .auth__visual-lead {
   max-width: 440px;
-  margin-top: 12px;
-  font-size: 13px;
+  margin-top: 16px;
+  font-size: 14px;
   line-height: 1.6;
-  color: rgba(255, 255, 255, 0.86);
+  color: rgba(255, 255, 255, 0.8);
 }
 
 .auth-card {
@@ -1951,15 +1997,29 @@ a.bar-list__label {
 }
 
 .auth-card__title {
+  display: grid;
   text-align: center;
-  font: 500 36px/1.2 var(--font-serif);
+  font: 400 36px/1.1 var(--font-body);
+  letter-spacing: -0.03em;
   color: var(--ink);
 }
 
+/* The main action on the sign-in screens is ink, as on the website; the app keeps its blue. */
+.auth .btn:not(.btn--secondary) {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.auth .btn:not(.btn--secondary):hover { opacity: 0.86; }
+
+.auth-card__title-light { font-weight: 300; }
+.auth-card__title-strong { font-weight: 700; }
+
 .auth-card__lead {
-  margin-top: 10px;
+  margin-top: 12px;
   text-align: center;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted);
 }
 
@@ -2013,8 +2073,11 @@ a.bar-list__label {
 }
 
 .btn--google {
-  gap: 10px;
+  gap: 12px;
+  border-color: var(--ink);
   background: var(--surface);
+  color: var(--ink);
+  font-weight: 500;
 }
 
 .btn__icon {
@@ -2064,6 +2127,81 @@ a.bar-list__label {
 
 .otp__input:focus {
   border-color: var(--focus);
+}
+
+/* Motion on the sign-in screens only (the dashboard stays still): short, eased and quiet.
+   Everything here is switched off for people who ask for reduced motion. */
+.auth .btn {
+  transition:
+    transform 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+
+.auth .btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(10, 10, 10, 0.12);
+}
+
+.auth .btn:active {
+  transform: translateY(0);
+  box-shadow: 0 1px 2px rgba(10, 10, 10, 0.12);
+}
+
+.auth .btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.auth .btn__icon { transition: transform 160ms var(--ease-out); }
+.auth .btn--google:hover { color: var(--ink); background: var(--surface); }
+.auth .btn--google:hover .btn__icon { transform: scale(1.08); }
+
+.auth .otp__input {
+  transition:
+    border-color 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+
+.auth .otp__input:focus {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(10, 10, 10, 0.08);
+  transform: translateY(-2px);
+}
+
+/* A typed digit settles into its box. */
+.auth .otp__input:not(:placeholder-shown) {
+  border-color: var(--ink);
+  animation: otp-settle 220ms var(--ease-out);
+}
+
+@keyframes otp-settle {
+  from { transform: scale(0.92); }
+  to { transform: scale(1); }
+}
+
+/* The form rises in once on load; the image drifts in very slowly behind it. */
+.auth .auth-card,
+.auth .auth__visual-text {
+  animation: auth-rise 520ms var(--ease-out) both;
+}
+
+.auth .auth__visual-text { animation-delay: 120ms; }
+
+.auth__visual::before { animation: auth-drift 18s var(--ease-out) both; }
+
+@keyframes auth-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes auth-drift {
+  from { transform: scale(1.08); }
+  to { transform: scale(1); }
 }
 
 .otp__input::placeholder {
@@ -2351,6 +2489,7 @@ a.bar-list__label {
   .auth__visual { display: none; }
   .auth__panel { padding: 24px 20px; }
   .auth-card__title { font-size: 30px; }
+  .auth__main { padding-top: 32px; }
   .otp__input { width: 44px; height: 54px; }
   .brand-preview { grid-template-columns: minmax(0, 1fr); }
   .skeleton-chart { gap: 12px; }
@@ -2363,6 +2502,12 @@ a.bar-list__label {
 
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }
+  .auth *,
+  .auth *::before {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
 }
 
 @media print {

@@ -217,6 +217,16 @@ It does these things:
 
 Then add `https://<name>/auth/google/callback` to the OAuth client's redirect URIs in Google Cloud Console, so Google sign-in works.
 
+The "Continue with Google" button shows on the login page only when the API has all three of these, in `/etc/ihub/api.env`:
+
+| Setting | Set by |
+|---|---|
+| `IHUB_GOOGLE_CLIENT_ID` | you, from the OAuth client in Google Cloud Console |
+| `IHUB_GOOGLE_CLIENT_SECRET` | you, from the same OAuth client |
+| `IHUB_PUBLIC_URL` | `ihub-cert issue`, above (Google refuses plain `http://` redirect addresses other than localhost) |
+
+Adding the redirect address in Google Cloud Console is not enough on its own. If the button is missing, the API's log says which setting is: `docker compose logs api | grep "Google sign-in is off"`.
+
 - `sudo ihub-cert status` shows the name and the expiry date.
 - `sudo ihub-cert renew` renews by hand.
 - A server that had `install.sh` run before this change gets the command with:
