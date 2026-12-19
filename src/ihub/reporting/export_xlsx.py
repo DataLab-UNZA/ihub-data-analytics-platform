@@ -17,6 +17,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from ihub.reporting import letterhead
 from ihub.reporting.charts import render_all
 from ihub.reporting.report import NONE, Part, Report, clean
 
@@ -89,12 +90,29 @@ def _widths(sheet: Worksheet) -> None:
         sheet.column_dimensions[cells[0].column_letter].width = min(max(longest, 8), 60) + 2
 
 
+_UNIVERSITY = Font(name=letterhead.FONT, size=letterhead.SIZE_PT, bold=True)
+_CREST_HEIGHT = 80  # pixels
+
+
+def _letterhead(sheet: Worksheet) -> int:
+    """Puts the crest and the university's name at the top; returns the next free row."""
+    crest = Image(io.BytesIO(letterhead.crest_png()))
+    crest.height, crest.width = _CREST_HEIGHT, round(letterhead.crest_width(_CREST_HEIGHT))
+    sheet.add_image(crest, "A1")
+    sheet.row_dimensions[1].height = _CREST_HEIGHT * 0.75  # points
+    _put(sheet, 2, 1, letterhead.UNIVERSITY, _UNIVERSITY)
+    sheet.row_dimensions[2].height = letterhead.SIZE_PT * 1.5
+    return 4
+
+
 def to_xlsx(report: Report) -> bytes:
     images = render_all(report)
     book = Workbook()
-    summary = book.active
+    summary = book.worksheets[0]  # a new workbook starts with one worksheet
+    if not isinstance(summary, Worksheet):
+        raise TypeError("A new workbook should start with a worksheet.")
     summary.title = "Summary"
-    row = 1
+    row = _letterhead(summary)
     for label, value in (
         ("Research progress report", report.period),
         ("School", report.school),

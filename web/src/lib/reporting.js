@@ -215,3 +215,14 @@ export function currentQuarter(now = new Date()) {
     .reduce((all, part) => ({ ...all, [part.type]: part.value }), {});
   return { year: Number(parts.year), quarter: Math.ceil(Number(parts.month) / 3) };
 }
+
+/**
+ * The query and file name of a report download: the chosen quarter's, or with `span` "year"
+ * the whole year's (ADR-035). The department, when one is chosen, applies to both.
+ */
+export function exportRequest({ year, quarter }, departmentId, format, span = 'quarter') {
+  const params = { year: String(year), ...(span === 'quarter' ? { quarter: String(quarter) } : {}), format };
+  if (departmentId) params.department_id = departmentId;
+  const key = span === 'quarter' ? `${year}-Q${quarter}` : `${year}`;
+  return { query: new URLSearchParams(params).toString(), name: `research-report-${key}.${format}` };
+}

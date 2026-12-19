@@ -53,12 +53,17 @@ def fresh_schema(prefix: str) -> str:
 
 
 def drop_test_schemas() -> None:
-    """Drop every schema the session created."""
+    """Drop every schema the session created, each in its own transaction.
+
+    One transaction for all of them takes a lock per table and runs out of PostgreSQL's
+    lock table (``max_locks_per_transaction``) once there are a few hundred.
+    """
     if not _created:
         return
     with _pool().connection() as con:
         for name in _created:
             con.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name)))
+            con.commit()
     _created.clear()
 
 

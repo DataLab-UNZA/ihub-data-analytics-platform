@@ -14,8 +14,10 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import PP_ALIGN
-from pptx.util import Inches, Pt
+from pptx.slide import Slide
+from pptx.util import Emu, Inches, Length, Pt
 
+from ihub.reporting import letterhead
 from ihub.reporting.charts import render_all
 from ihub.reporting.report import NONE, Part, Report, Table, clean
 
@@ -142,12 +144,36 @@ def _chart(show: Presentation, part: Part, png: bytes, numbers: Table | None) ->
         ).paragraphs[0].font.color.rgb = _MUTED
 
 
+def _letterhead(slide: Slide, slide_width: Length) -> None:
+    """The crest, centred at the top of the cover, over the university's name."""
+    height = Inches(1.0)
+    width = Emu(round(letterhead.crest_width(height)))
+    slide.shapes.add_picture(
+        io.BytesIO(letterhead.crest_png()),
+        Emu((slide_width - width) // 2),
+        Inches(0.3),
+        width,
+        height,
+    )
+    box = slide.shapes.add_textbox(
+        Inches(1), Inches(1.35), Emu(slide_width - Inches(2)), Inches(0.5)
+    )
+    paragraph = box.text_frame.paragraphs[0]
+    paragraph.alignment = PP_ALIGN.CENTER
+    run = paragraph.add_run()
+    run.text = letterhead.UNIVERSITY
+    run.font.name = letterhead.FONT
+    run.font.size = Pt(letterhead.SIZE_PT)
+    run.font.bold = True
+
+
 def _cover(show: Presentation, report: Report) -> None:
     cover = show.slides.add_slide(show.slide_layouts[_TITLE_SLIDE])
     title, subtitle = cover.shapes.title, cover.placeholders[1]
-    for shape, top, height in ((title, 1.4, 1.8), (subtitle, 3.5, 3.0)):
+    for shape, top, height in ((title, 2.0, 1.6), (subtitle, 3.7, 3.0)):
         shape.left, shape.top = Inches(1), Inches(top)
         shape.width, shape.height = show.slide_width - Inches(2), Inches(height)
+    _letterhead(cover, show.slide_width)
     title.text = f"Research progress report\n{report.period}"
     subtitle.text = "\n".join(
         [

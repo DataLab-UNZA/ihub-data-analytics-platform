@@ -30,6 +30,7 @@ from ihub.reporting.models import (
     EntryStatus,
     Period,
     PeriodStatus,
+    ReportingYear,
     UnitRole,
 )
 from ihub.reporting.payloads import normalise_doi, title_of
@@ -220,13 +221,17 @@ def _add_document_routes(router: APIRouter) -> None:
         service: Reporting,
         *,
         year: Year,
-        quarter: Quarter,
         format_: Annotated[Literal["docx", "pdf", "xlsx", "pptx"], Query(alias="format")],
+        quarter: Annotated[int | None, Query(ge=1, le=4)] = None,
         department_id: Annotated[str | None, Query(max_length=200)] = None,
     ) -> Response:
-        """The quarter's report as a file, from approved records the person may see."""
-        content = service.export(principal, Period(year, quarter), format_, department_id or None)
-        name = f"research-report-{year}-Q{quarter}.{format_}"
+        """A quarter's report as a file, or the year's with no quarter (ADR-035).
+
+        Built from the approved records the person may see.
+        """
+        span = Period(year, quarter) if quarter else ReportingYear(year)
+        content = service.export(principal, span, format_, department_id or None)
+        name = f"research-report-{span.key}.{format_}"
         return Response(
             content,
             media_type=MEDIA_TYPES[format_],
