@@ -83,6 +83,9 @@ class MatchResult:
     available: bool = True
     #: Known sources that hold no records here, so could not be searched.
     not_searched: list[str] = field(default_factory=list)
+    #: Whether a publication with the DOI asked for was found; None when none was asked for
+    #: or the research data could not be read.
+    doi_found: bool | None = None
 
 
 class PublicationIndex(Protocol):
@@ -109,6 +112,16 @@ def surname(name: str) -> str:
     """The family name of "Family, Given" or "Given Family", as plain letters."""
     family = name.split(",", 1)[0] if "," in name else (name.split() or [""])[-1]
     return "".join(name_words(family))
+
+
+def _other_doi(candidate: Candidate, doi: str) -> bool:
+    """Whether the candidate is known by DOIs only, none of them ``doi``: another work.
+
+    A title left in the form (from a dropped PDF, say) must not offer a different
+    publication than the DOI typed. A candidate with no DOI at all may still be the one.
+    """
+    known = {d.lower() for d in [candidate.doi, *(r.doi for r in candidate.records)] if d}
+    return bool(known) and doi not in known
 
 
 def _title_key(text: Any) -> str:
@@ -162,9 +175,12 @@ class MartPublicationIndex:
             if len(title) >= MIN_TITLE
             else []
         )
+        doi_found = bool(by_doi) if query.doi else None
         keys = list(dict.fromkeys([*by_doi, *(key for key, _ in by_title)]))[:MAX_CANDIDATES]
         if not keys:
-            return MatchResult(searched=searched, candidates=[], not_searched=not_searched)
+            return MatchResult(
+                searched=searched, candidates=[], not_searched=not_searched, doi_found=doi_found
+            )
         exact = {key for key, is_exact in by_title if is_exact}
         described = {row["publication_key"]: row for row in queries.publications(db, keys)}
         names = queries.authors(db, keys)
@@ -207,8 +223,15 @@ class MartPublicationIndex:
                     differences=differences(found),
                 )
             )
+        if query.doi:
+            candidates = [c for c in candidates if not _other_doi(c, query.doi)]
         candidates.sort(key=lambda c: (BASES.index(c.basis), c.other_first_author))
-        return MatchResult(searched=searched, candidates=candidates, not_searched=not_searched)
+        return MatchResult(
+            searched=searched,
+            candidates=candidates,
+            not_searched=not_searched,
+            doi_found=doi_found,
+        )
 
     def records(self, refs: list[tuple[str, str]]) -> list[SourceRecordInfo]:
         try:
