@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     ihub_staff_roster_path: Path = Path("data/private/staff_roster.csv")
     # Anonymised student records extracts (ADR-022). Git-ignored; absent in production.
     ihub_student_records_dir: Path = Path("data/private/students")
+    # Moodle course log downloads (ADR-036). Git-ignored; absent in production.
+    ihub_learning_logs_dir: Path = Path("data/private/learning")
     # Published CSV of the public staff list (names, title, occupation, school; ADR-017)
     unza_staff_list_url: str | None = None
 
