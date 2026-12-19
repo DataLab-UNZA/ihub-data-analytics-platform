@@ -329,6 +329,11 @@ body:has(.app) {
   white-space: nowrap;
 }
 
+/* Give the menu the room first: below this width the refresh time is hidden. */
+@media (max-width: 1500px) {
+  .header__refreshed { display: none; }
+}
+
 .header__icon-button,
 .header__user {
   display: inline-flex;

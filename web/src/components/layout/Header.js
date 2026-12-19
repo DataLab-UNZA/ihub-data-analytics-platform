@@ -85,7 +85,7 @@ export default function Header({ active, user, refreshed, modules = {} }) {
         <BrandMark />
       </Link>
 
-      <Menu className="header__menu" mode="horizontal" selectedKeys={selected} items={items} disabledOverflow />
+      <Menu className="header__menu" mode="horizontal" selectedKeys={selected} items={items} />
 
       <div className="header__right">
         {refreshed && (
