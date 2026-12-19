@@ -61,6 +61,7 @@ services:
       IHUB_DUCKDB_PATH: /app/data/ihub.duckdb
       IHUB_STAFF_ROSTER_PATH: /app/private/staff_roster.csv
       IHUB_STUDENT_RECORDS_DIR: /app/private/students
+      IHUB_LEARNING_LOGS_DIR: /app/private/learning
       # Two processes, so one slow request cannot hold up everyone; beyond 64 requests at
       # once each process answers 503 at once instead of queuing (Dockerfile.api).
       API_WORKERS: "2"

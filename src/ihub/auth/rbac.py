@@ -21,6 +21,7 @@ class Permission(StrEnum):
     SOURCES_MANAGE = "sources:manage"
     MEMBERS_READ = "members:read"  # named staff and their publications (ADR-014)
     STUDENTS_READ = "students:read"  # student records aggregates (ADR-022)
+    LEARNING_READ = "learning:read"  # Moodle activity aggregates (ADR-036)
     REPORTING_OVERVIEW = "reporting:overview"  # every submitted quarterly record (ADR-019)
     REPORTING_MANAGE = "reporting:manage"  # who reports where, locking, the audit log
     USERS_MANAGE = "users:manage"
@@ -41,6 +42,7 @@ SECOND_FACTOR_PERMISSIONS: frozenset[Permission] = frozenset(
     {
         Permission.USERS_MANAGE,
         Permission.STUDENTS_READ,
+        Permission.LEARNING_READ,
         Permission.MEMBERS_READ,
         Permission.REPORTING_MANAGE,
         Permission.REPORTING_OVERVIEW,
@@ -54,7 +56,11 @@ DEFAULT_ROLE = Role.MEMBER
 
 _READ = frozenset({Permission.RESEARCH_READ})
 _ANALYSE = _READ | {Permission.RESEARCH_EXPORT, Permission.REPORTS_MANAGE}
-_LEADERSHIP = _ANALYSE | {Permission.MEMBERS_READ, Permission.STUDENTS_READ}
+_LEADERSHIP = _ANALYSE | {
+    Permission.MEMBERS_READ,
+    Permission.STUDENTS_READ,
+    Permission.LEARNING_READ,
+}
 
 ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = MappingProxyType(
     {
