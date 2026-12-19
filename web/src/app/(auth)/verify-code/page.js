@@ -4,6 +4,7 @@ import Link from 'next/link';
 import AuthPage from '@/components/auth/AuthPage';
 import FlashMessage from '@/components/auth/FlashMessage';
 import OtpInput from '@/components/auth/OtpInput';
+import SubmitLoader from '@/components/auth/SubmitLoader';
 import Button from '@/components/ui/Button';
 import { PENDING_COOKIE, readPending } from '@/lib/session';
 
@@ -30,7 +31,8 @@ export default async function VerifyCodePage() {
       <form className="auth-form" action="/auth/email/verify" method="post">
         <p className="auth-form__email">{masked(pending.email)}</p>
         <FlashMessage />
-        <OtpInput />
+        <OtpInput autoSubmit />
+        <SubmitLoader />
         <Button className="mt-12" type="submit">
           Verify &amp; continue
         </Button>
