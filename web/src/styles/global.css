@@ -1941,11 +1941,43 @@ a.bar-list__label {
   font-weight: 600;
 }
 
-.auth__tagline {
+.auth__partners {
+  padding-top: 20px;
+}
+
+/* The University of Zambia and Infratel logos (src/components/brand/Partners.js), as on
+   the iHub website. */
+.partners {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.partners__label {
   font-size: 10px;
-  letter-spacing: 0.2em;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.partners__logos {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.partners__logos img {
+  width: auto;
+  object-fit: contain;
+}
+
+.partners__unza { height: 52px; }
+.partners__infratel { height: 42px; }
+
+.partners__logos i {
+  width: 1px;
+  height: 36px;
+  background: var(--border);
 }
 
 .auth__visual {
@@ -1982,14 +2014,6 @@ a.bar-list__label {
 
 .auth__visual-light { font-weight: 300; }
 .auth__visual-title strong { font-weight: 700; }
-
-.auth__visual-lead {
-  max-width: 440px;
-  margin-top: 16px;
-  font-size: 14px;
-  line-height: 1.6;
-  color: rgba(255, 255, 255, 0.8);
-}
 
 .auth-card {
   padding: 0;

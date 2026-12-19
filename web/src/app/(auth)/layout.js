@@ -1,4 +1,5 @@
 import BrandMark from '@/components/brand/BrandMark';
+import Partners from '@/components/brand/Partners';
 
 /**
  * Frame shared by the sign-in screens, in the look of the iHub website: the form on the
@@ -13,16 +14,15 @@ export default function AuthLayout({ children }) {
           <BrandMark size="lg" />
         </header>
         {children}
-        <footer className="auth__tagline">University of Zambia · iHub Dynamic Analytics</footer>
+        <footer className="auth__partners">
+          <Partners />
+        </footer>
       </section>
       <aside className="auth__visual" aria-hidden="true">
         <div className="auth__visual-text">
           <p className="auth__visual-title">
             <span className="auth__visual-light">One trusted view</span>
-            <strong>of UNZA research.</strong>
-          </p>
-          <p className="auth__visual-lead">
-            Publications from OpenAlex, ORCID, the institutional repository and UNZA journals, refreshed every week.
+            <strong>of institutional data.</strong>
           </p>
         </div>
       </aside>
