@@ -53,6 +53,9 @@ export default function Header({ active, user, refreshed, modules = {} }) {
             </span>
           ),
         },
+        ...(refreshed
+          ? [{ key: 'refreshed', disabled: true, label: <span className="header__menu-who">Data refreshed {refreshed}</span> }]
+          : []),
         { key: 'account', icon: <UserOutlined />, label: <Link href="/account">My account</Link> },
         {
           key: 'theme',
@@ -88,7 +91,7 @@ export default function Header({ active, user, refreshed, modules = {} }) {
       <Menu className="header__menu" mode="horizontal" selectedKeys={selected} items={items} />
 
       <div className="header__right">
-        {refreshed && (
+        {refreshed && !user && (
           <span className="header__refreshed" title="When the data was last rebuilt">
             Data refreshed {refreshed}
           </span>

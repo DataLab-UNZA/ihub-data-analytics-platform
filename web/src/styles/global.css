@@ -329,9 +329,11 @@ body:has(.app) {
   white-space: nowrap;
 }
 
-/* Give the menu the room first: below this width the refresh time is hidden. */
-@media (max-width: 1500px) {
-  .header__refreshed { display: none; }
+/* Slightly tighter items, so the whole menu fits on a normal screen. Narrower windows
+   collapse the last items into the "..." menu. */
+.header__menu.ant-menu-horizontal > .ant-menu-item,
+.header__menu.ant-menu-horizontal > .ant-menu-submenu > .ant-menu-submenu-title {
+  padding-inline: 14px;
 }
 
 .header__icon-button,
