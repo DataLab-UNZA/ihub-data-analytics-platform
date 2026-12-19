@@ -28,7 +28,6 @@ from ihub.reporting.summary import (
     Quarter,
     funding,
     money,
-    quarter_name,
     summarise,
     totals,
 )
@@ -105,7 +104,7 @@ class Part:
 @dataclass(frozen=True)
 class Report:
     school: str
-    period: str  # for example "4th quarter 2026"
+    period: str  # for example "4th quarter 2026" or "Year 2026"
     scope: str
     prepared_on: date
     waiting: int
@@ -181,8 +180,7 @@ def _other_activity(entries: Sequence[Entry], unit: Unit) -> list[str]:
 
 def _summary(figures: dict[str, Any]) -> tuple[list[Part], dict[str, Chart]]:
     """The dashboard's cards as parts, and its charts by key."""
-    now = quarter_name(figures["period"])
-    before = quarter_name(figures["previous"]) if figures["previous"] else None
+    now, before = figures["period_name"], figures["previous_name"]
     activity = figures["activity"]
     charts: dict[str, Chart] = {}
 
@@ -203,7 +201,7 @@ def _summary(figures: dict[str, Any]) -> tuple[list[Part], dict[str, Chart]]:
     activity_part = Part(
         "Research activity",
         Table(header, rows),
-        note="Approved records, compared with the quarter before.",
+        note=f"Approved records, compared with the {figures['unit']} before.",
         chart=charts["activity"],
     )
 
@@ -447,7 +445,7 @@ def build_report(
         for d in _of(entries, unit, EntryKind.GRANT)
     ]
     plans = per_department(
-        "Plans for next quarter",
+        f"Plans for next {quarter.period.unit}",
         "Plans",
         lambda u: [clean(d["description"]) for d in _of(entries, u, EntryKind.PLAN)],
     )
@@ -583,14 +581,13 @@ def build_report(
         Part("Challenges", lists=summary[6].lists),
         Part("Way forward", lists=plans.lists),
     ]
-    ordinal = ("1st", "2nd", "3rd", "4th")[quarter.period.quarter - 1]
     if len(units) == school_departments:
         scope = "All departments of the school"
     else:
         scope = f"{', '.join(unit.name for unit in units)} only"
     return Report(
         school=school,
-        period=f"{ordinal} quarter {quarter.period.year}",
+        period=quarter.period.label,
         scope=scope,
         prepared_on=prepared_on,
         waiting=quarter.waiting,

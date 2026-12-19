@@ -12,6 +12,7 @@ import secrets
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.pdfencrypt import StandardEncryption
 from reportlab.lib.styles import getSampleStyleSheet
@@ -29,6 +30,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from ihub.reporting import letterhead
 from ihub.reporting.charts import render_all
 from ihub.reporting.report import NONE, Part, Report, clean
 
@@ -41,6 +43,14 @@ _STYLES = getSampleStyleSheet()
 _CELL = _STYLES["BodyText"].clone("Cell", fontSize=7.5, leading=9)
 _HEAD = _CELL.clone("Head", textColor=colors.white, fontName="Helvetica-Bold")
 _NOTE = _STYLES["BodyText"].clone("Note", fontName="Helvetica-Oblique")
+_UNIVERSITY = _STYLES["Title"].clone(
+    "University",
+    fontName=letterhead.PDF_FONT,
+    fontSize=letterhead.SIZE_PT,
+    leading=letterhead.SIZE_PT * 1.25,
+    alignment=TA_CENTER,
+)
+_CREST_HEIGHT = 2.4 * cm
 
 
 def _text(value: object, style=None) -> Paragraph:
@@ -119,7 +129,12 @@ def to_pdf(report: Report) -> bytes:
         ),
     )
     story: list = [
-        _text("THE UNIVERSITY OF ZAMBIA", _STYLES["Title"]),
+        Image(
+            io.BytesIO(letterhead.crest_png()),
+            width=letterhead.crest_width(_CREST_HEIGHT),
+            height=_CREST_HEIGHT,
+        ),
+        _text(letterhead.UNIVERSITY, _UNIVERSITY),
         _text("Directorate of Research and Development", _STYLES["Heading2"]),
         _text("Research progress report", _STYLES["Heading2"]),
     ]

@@ -58,6 +58,8 @@ from ihub.reporting.models import (
     EntryStatus,
     Period,
     PeriodStatus,
+    ReportingYear,
+    ReportSpan,
     Unit,
     UnitRole,
 )
@@ -557,6 +559,22 @@ class ReportingService:
         self, principal: Principal, period: Period, department_id: str | None = None
     ) -> Quarter:
         """The approved records behind a quarter's figures, within what the person may see."""
+        return self._covering(principal, period, department_id)
+
+    def year(
+        self, principal: Principal, year: ReportingYear, department_id: str | None = None
+    ) -> Quarter:
+        """The approved records of a year's four quarters, for an annual report (ADR-035)."""
+        return self._covering(principal, year, department_id)
+
+    def _covering(
+        self, principal: Principal, span: ReportSpan, department_id: str | None
+    ) -> Quarter:
+        """The approved records of every quarter in ``span``, and of the span before it.
+
+        A kind that describes a standing state (staffing) is copied from quarter to quarter,
+        so over a year only each department's latest record of it counts, not their sum.
+        """
         departments = self._departments_to_view(principal)
         if department_id is not None:
             departments = [u for u in departments if u.unit_id == department_id]
@@ -566,28 +584,34 @@ class ReportingService:
             )
         ids = [unit.unit_id for unit in departments]
 
-        def listed(when: Period | None, status: EntryStatus) -> list[Entry]:
+        def listed(when: ReportSpan | None, status: EntryStatus) -> list[Entry]:
             if when is None:
                 return []
-            query = EntryQuery(departments=ids, period=when, status=status)
-            return self._store.list_entries(query)
+            found = [
+                entry
+                for period in when.periods()
+                for entry in self._store.list_entries(
+                    EntryQuery(departments=ids, period=period, status=status)
+                )
+            ]
+            return _latest_standing_state(found)
 
         return Quarter(
-            period=period,
+            period=span,
             departments=departments,
-            current=listed(period, EntryStatus.APPROVED),
-            previous=listed(period.previous(), EntryStatus.APPROVED),
-            waiting=len(listed(period, EntryStatus.SUBMITTED)),
+            current=listed(span, EntryStatus.APPROVED),
+            previous=listed(span.previous(), EntryStatus.APPROVED),
+            waiting=len(listed(span, EntryStatus.SUBMITTED)),
         )
 
     def export(
         self,
         principal: Principal,
-        period: Period,
+        period: ReportSpan,
         file_format: str,
         department_id: str | None = None,
     ) -> bytes:
-        """The quarter's report as a file, and a record that it was taken.
+        """The report of a quarter or a year (ADR-035) as a file, and a record that it was taken.
 
         The format is Word ("docx"), PDF ("pdf"), Excel ("xlsx") or slides ("pptx"); all four
         come from one ``build_report``.
@@ -595,7 +619,7 @@ class ReportingService:
         writer = _WRITERS.get(file_format)
         if writer is None:
             raise InvalidRequestError("Choose docx, pdf, xlsx or pptx.", reason="format")
-        quarter = self.quarter(principal, period, department_id)
+        quarter = self._covering(principal, period, department_id)
         school_id = quarter.departments[0].school_id
         units = self._units()
         school = next(u.name for u in units if u.unit_id == school_id)
@@ -608,7 +632,7 @@ class ReportingService:
                 principal,
                 "EXPORT_REPORT",
                 "period",
-                f"{school_id}:{period.year}-Q{period.quarter}",
+                f"{school_id}:{period.key}",
                 after={"format": file_format, "departments": covered},
             )
         )
@@ -795,3 +819,18 @@ class ReportingService:
         """The audit log, or one record's history (reporting administration)."""
         self._require_admin(principal)
         return self._store.events(entity_id)
+
+
+def _latest_standing_state(entries: list[Entry]) -> list[Entry]:
+    """Every entry, but for a carried-forward kind only each department's latest quarter."""
+    latest: dict[tuple[str, EntryKind], Period] = {}
+    for entry in entries:
+        if entry.kind in CARRIED_FORWARD:
+            key = (entry.department_id, entry.kind)
+            latest[key] = max(latest.get(key, entry.period), entry.period)
+    return [
+        entry
+        for entry in entries
+        if entry.kind not in CARRIED_FORWARD
+        or entry.period == latest[(entry.department_id, entry.kind)]
+    ]
