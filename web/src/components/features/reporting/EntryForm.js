@@ -106,11 +106,15 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
   const searchTitle = String(watchedTitle).trim();
   const searchDoi = String(watchedDoi).trim();
   const searchable = kind === 'publication' && (searchTitle.length >= MIN_TITLE || Boolean(searchDoi));
+  // What the shown matches were found for: results of an earlier DOI or title are never shown,
+  // so a stale publication cannot be used while the new search is still running.
+  const searchKey = JSON.stringify([searchTitle, searchDoi, String(watchedYear), String(firstAuthor).trim()]);
 
   useEffect(() => {
     if (!searchable) return undefined;
     const title = searchTitle;
     const doi = searchDoi;
+    const key = searchKey;
     const run = ++searchRun.current;
     const timer = setTimeout(async () => {
       setSearching(true);
@@ -120,20 +124,32 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
       if (editingId) params.set('editing', editingId);
       try {
         const found = await bff(`reporting/matches?${params}`);
-        if (run === searchRun.current) setMatches(found);
+        if (run === searchRun.current) setMatches({ ...found, key });
       } catch {
-        if (run === searchRun.current) setMatches({ available: false, searched: [], candidates: [], possible_duplicates: [] });
+        if (run === searchRun.current) setMatches({ key, available: false, searched: [], candidates: [], possible_duplicates: [] });
       } finally {
         if (run === searchRun.current) setSearching(false);
       }
     }, SEARCH_DELAY);
     return () => clearTimeout(timer);
-  }, [searchable, searchTitle, searchDoi, watchedYear, firstAuthor, periodYear, periodQuarter, department, editingId]);
+  }, [searchable, searchKey, searchTitle, searchDoi, watchedYear, firstAuthor, periodYear, periodQuarter, department, editingId]);
+  const currentMatches = searchable && matches?.key === searchKey ? matches : null;
+
+  // A link made from a chosen publication belongs to its DOI: typing another DOI removes it.
+  const linkedFromChoice = useRef(false);
+  const valuesChanged = (changed) => {
+    if ('doi' in changed && link && linkedFromChoice.current) {
+      setLink(null);
+      linkedFromChoice.current = false;
+      message.info('The DOI changed, so the link to the research data was removed. Choose a match again if it fits.');
+    }
+  };
 
   const replacing = (candidate) => wouldReplace(form.getFieldsValue(true), valuesFrom(candidate));
   const chooseCandidate = (candidate) => {
     form.setFieldsValue(valuesFrom(candidate));
     setLink(linkTo(candidate));
+    linkedFromChoice.current = Boolean(candidate.doi);
     message.success('Filled in from the research data. Check the values before saving.');
   };
   const ignore = (id) => setIgnored((before) => new Set([...before, id]));
@@ -189,7 +205,7 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
       confirmLoading={saving}
       width={kind === 'publication' ? 760 : 640}
     >
-      <Form form={form} layout="vertical" initialValues={initial(kind)} onFinish={save} scrollToFirstError>
+      <Form form={form} layout="vertical" initialValues={initial(kind)} onFinish={save} onValuesChange={valuesChanged} scrollToFirstError>
         {!entry && (
           <Form.Item label="What are you reporting?">
             <Select value={kind} onChange={changeKind} options={KINDS.filter((k) => isHead || !k.headOnly).map(({ value, label }) => ({ value, label }))} aria-label="Kind of record" />
@@ -213,8 +229,8 @@ export default function EntryForm({ entry, period, departmentId, isHead, onClose
       </Form>
       {kind === 'publication' && (
         <MatchPanel
-          result={searchable ? matches : null}
-          searching={searchable && searching}
+          result={currentMatches}
+          searching={searchable && (searching || matches?.key !== searchKey)}
           link={link}
           ignored={ignored}
           replacing={replacing}

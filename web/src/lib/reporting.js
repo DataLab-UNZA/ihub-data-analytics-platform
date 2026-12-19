@@ -102,6 +102,29 @@ export function wouldReplace(current, proposed, kind = 'publication') {
     .map((field) => field.label);
 }
 
+/**
+ * What to tell staff about the DOI they typed, from the matches API's `doi_status`, or null
+ * when there is nothing to say. A DOI that cannot be read, or is not in the research data,
+ * must be said plainly: otherwise a title match for another publication looks like its result.
+ */
+export function doiNotice(status) {
+  if (status === 'invalid') {
+    return {
+      type: 'warning',
+      title: 'This does not look like a DOI. A DOI looks like 10.1234/abc.',
+      description: 'Paste it again from the publication, or leave the DOI empty.',
+    };
+  }
+  if (status === 'not_found') {
+    return {
+      type: 'info',
+      title: 'No publication with this DOI is in the research data.',
+      description: 'Check the DOI, or enter the details by hand. Publications with a different DOI are not offered.',
+    };
+  }
+  return null;
+}
+
 /** "OpenAlex, ORCID": the sources a linked publication was found in. */
 export function linkSummary(match) {
   const names = (match?.records ?? []).map((r) => SOURCE_NAMES[r.source_system] ?? r.source_system);

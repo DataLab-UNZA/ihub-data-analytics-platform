@@ -21,6 +21,7 @@ from ihub.auth.models import Principal
 from ihub.auth.rbac import Role
 from ihub.reporting.matching import MartPublicationIndex, MatchQuery, surname
 from ihub.reporting.models import Assignment, EntryKind, Period, Unit, UnitRole
+from ihub.reporting.payloads import normalise_doi
 from ihub.reporting.service import ReportingService, ResearchLookups
 from tests import store_backends
 from tests.auth_helpers import ADMIN as STAFF_ADMIN
@@ -137,6 +138,59 @@ def test_a_doi_is_matched_first_and_every_source_is_shown(match_db: Path) -> Non
     ]
     assert "venue" not in found.differences  # a source that gives no venue does not disagree
     assert "doi" not in found.differences
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "10.1000/B",
+        "https://doi.org/10.1000/b",
+        "https://dx.doi.org/10.1000/b",
+        "https://www.doi.org/10.1000/b",
+        "doi.org/10.1000/b",
+        "doi:10.1000/b",
+        "DOI: 10.1000/b",
+        "10.1000/b.",  # copied from the end of a reference
+        "https://doi.org/10.1000%2Fb",  # copied from an address bar
+        " 10.1000/b\u200b ",  # a hidden zero-width space from a web page
+    ],
+)
+def test_a_doi_pasted_in_any_common_form_is_read_as_the_pipeline_reads_it(typed: str) -> None:
+    # Typed and dropped DOIs must be read alike, or a typed DOI is silently ignored and
+    # the search falls back to the title, offering a different publication.
+    assert normalise_doi(typed) == "10.1000/b"
+
+
+@pytest.mark.parametrize("typed", ["", "   ", "not a doi", "10.12/too-short-prefix"])
+def test_text_that_is_not_a_doi_gives_none(typed: str) -> None:
+    assert normalise_doi(typed) is None
+
+
+def test_a_title_match_with_a_different_doi_is_not_offered(match_db: Path) -> None:
+    # The title left over from a dropped PDF belongs to p1 (10.1000/a); the DOI typed is p2's.
+    # Two different DOIs are two different works, so only p2 may be offered.
+    result = index(match_db).match(MatchQuery(doi="10.1000/b", title="Malaria in Zambia"))
+    assert [(c.doi, c.basis) for c in result.candidates] == [("10.1000/b", "doi")]
+    assert result.doi_found is True
+
+
+def test_an_unknown_doi_is_said_to_be_unknown_and_never_swapped_for_another(
+    match_db: Path,
+) -> None:
+    result = index(match_db).match(MatchQuery(doi="10.1000/zzz", title="Malaria in Zambia"))
+    assert result.doi_found is False
+    assert result.candidates == []  # p1 has another DOI, so it cannot be this publication
+
+
+def test_an_unknown_doi_still_offers_a_title_match_that_has_no_doi(match_db: Path) -> None:
+    # p4 has no DOI anywhere, so it may be the same work: offered on its title alone.
+    result = index(match_db).match(MatchQuery(doi="10.1000/zzz", title="100% sure_thing"))
+    assert result.doi_found is False
+    assert [c.title for c in result.candidates] == ["100% sure_thing"]
+
+
+def test_without_a_doi_nothing_is_said_about_one(match_db: Path) -> None:
+    assert index(match_db).match(MatchQuery(title="Malaria in Zambia")).doi_found is None
 
 
 def test_a_doi_known_to_one_source_only_is_found(match_db: Path) -> None:
@@ -468,5 +522,23 @@ def test_matches_over_the_api(api) -> None:
     again = staff.get(path, params=wanted).json()
     assert again["candidates"][0]["existing_entry_id"] == created.json()["entry_id"]
     assert again["possible_duplicates"][0]["reason"] == "doi"
+    assert body["doi_status"] == "found"
     assert staff.get(path, params={**params, "publication_year": 1800}).status_code == 422
     assert staff.get(path, params={**params, "title": "x" * 501}).status_code == 422
+
+
+def test_the_api_says_whether_the_doi_typed_was_found(api) -> None:
+    _, admin, staff, staff_principal = api
+    grant = {"user_id": staff_principal.user_id, "unit_id": CHEM.unit_id, "role": "contributor"}
+    assert admin.post("/api/reporting/assignments", json=grant).status_code == 204
+    params = {"year": 2026, "quarter": 4, "department_id": CHEM.unit_id}
+
+    def status(doi: str) -> str:
+        response = staff.get("/api/reporting/matches", params={**params, "doi": doi})
+        assert response.status_code == 200, response.text
+        return response.json()["doi_status"]
+
+    assert status("doi.org/10.1000/b") == "found"
+    assert status("10.1000/zzz") == "not_found"
+    assert status("not a doi") == "invalid"
+    assert status("") == "none"

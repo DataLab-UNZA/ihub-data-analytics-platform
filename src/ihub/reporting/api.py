@@ -250,6 +250,15 @@ def _add_document_routes(router: APIRouter) -> None:
         return {"pages": details.pages, "proposals": [asdict(p) for p in details.proposals]}
 
 
+def _doi_status(typed: str, doi: str | None, found: bool | None) -> str:
+    """What became of the DOI typed, so the form can say so rather than search silently."""
+    if doi is None:
+        return "invalid" if typed.strip() else "none"
+    if found is None:
+        return "not_searched"  # the research data could not be read
+    return "found" if found else "not_found"
+
+
 def _add_lookup_routes(router: APIRouter) -> None:
     """Read-only help while entering records, and the dashboard's figures."""
 
@@ -286,8 +295,9 @@ def _add_lookup_routes(router: APIRouter) -> None:
 
         Also lists records of this quarter that may already report it. Nothing is fetched.
         """
+        doi = normalise_doi(params.doi)
         query = MatchQuery(
-            doi=normalise_doi(params.doi),
+            doi=doi,
             title=params.title,
             year=params.publication_year,
             first_author=params.first_author,
@@ -308,6 +318,7 @@ def _add_lookup_routes(router: APIRouter) -> None:
                 for position, candidate in enumerate(result.candidates)
             ],
             "possible_duplicates": duplicates,
+            "doi_status": _doi_status(params.doi, doi, result.doi_found),
         }
 
     @router.get("/summary")
