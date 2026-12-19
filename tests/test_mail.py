@@ -236,8 +236,13 @@ def test_the_lockout_notice_explains_and_never_carries_a_link() -> None:
     message = sent[0]
     assert message["To"] == "a@unza.ac.zm"
     assert message["Subject"] == "iHub sign-in paused after wrong codes"
-    body = message.get_content()
+    plain = message.get_body(preferencelist=("plain",))
+    html = message.get_body(preferencelist=("html",))
+    assert plain is not None and html is not None
+    body = plain.get_content()
     assert "about 40 minutes" in body and "never asks for your code" in body
+    assert "about 40 minutes" in html.get_content()
+    assert "http" not in html.get_content().lower()
     assert "http" not in body  # nothing for a phisher to imitate
 
 

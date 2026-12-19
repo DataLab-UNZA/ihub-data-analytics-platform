@@ -1,6 +1,7 @@
 """Account notices by email (ADR-031): new sign-ins, role changes and two-step changes.
 
-Every notice is plain text and ends with the same warning, and the only address it ever
+Every notice is plain text with a branded HTML version (the layout of every iHub email,
+:mod:`ihub.mail.branding`) and ends with the same warning, and the only address it ever
 names is the site's own (``IHUB_PUBLIC_URL``), so a real notice can never be confused with
 a phishing email that asks for a code or links elsewhere. A notice that cannot be sent is
 logged and dropped: it must never stop a sign-in.
@@ -17,6 +18,7 @@ from datetime import datetime
 from email.message import EmailMessage
 from typing import Protocol
 
+from ihub.mail.branding import add_branded_html, notice_html
 from ihub.mail.transport import MailDeliveryError
 
 logger = logging.getLogger(__name__)
@@ -36,16 +38,35 @@ class NoticeSender(Protocol):
 
 
 def notice_message(
-    *, to: str, sender: str, subject: str, body: str, site: str | None
+    *,
+    to: str,
+    sender: str,
+    subject: str,
+    body: str,
+    site: str | None,
+    heading: tuple[str, str] | None = None,
 ) -> EmailMessage:
-    """A plain-text notice with the standard warning and, if known, the site's address."""
+    """A notice with the standard warning and, if known, the site's address.
+
+    Plain text first, then the branded HTML version with ``heading`` on top
+    (the subject when no heading is given).
+    """
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = sender
     message["To"] = to
     where = f"\nYour account: {site.rstrip('/')}/account\n" if site else ""
     message.set_content(f"{body}\n{where}\n{WARNING}\n\niHub Analytics, University of Zambia\n")
+    add_branded_html(
+        message,
+        notice_html(heading=heading or ("", subject), paragraphs=paragraphs(body), site=site),
+    )
     return message
+
+
+def paragraphs(body: str) -> list[str]:
+    """The paragraphs of a plain-text body: blank lines part them, line breaks do not."""
+    return [" ".join(block.split()) for block in body.split("\n\n") if block.strip()]
 
 
 class AccountNotices:
@@ -62,6 +83,7 @@ class AccountNotices:
         self._send(
             to,
             "New sign-in to your iHub account",
+            ("Your account", "was signed in to."),
             f"Your iHub account was signed in to on {_when(when)} ({_method(method)}, {steps}).\n"
             "If this was you, there is nothing to do. If it was not, open your account page,\n"
             "sign out every session and tell the iHub team.",
@@ -75,6 +97,7 @@ class AccountNotices:
             self._send(
                 to,
                 "An iHub role was changed",
+                ("An iHub role", "was changed."),
                 f"The role of {account} changed from {old} to {new}, by {actor}.\n"
                 "Their sessions were signed out. If this change was not expected, tell the\n"
                 "iHub team at once.",
@@ -87,15 +110,22 @@ class AccountNotices:
         self._send(
             to,
             f"Two-step sign-in was {what}",
+            ("Two-step sign-in", f"was {what}."),
             f"Two-step sign-in for your iHub account was {what}{who}.\n"
             "If you did not expect this, tell the iHub team at once.",
         )
 
-    def _send(self, to: str, subject: str, body: str) -> None:
+    def _send(self, to: str, subject: str, heading: tuple[str, str], body: str) -> None:
+        """Send one notice; ``heading`` is the HTML version's two-part heading."""
         if self._sender is None:
             return
         message = notice_message(
-            to=to, sender=self._from, subject=subject, body=body, site=self._site
+            to=to,
+            sender=self._from,
+            subject=subject,
+            body=body,
+            site=self._site,
+            heading=heading,
         )
         try:
             self._sender.send_message(message)
