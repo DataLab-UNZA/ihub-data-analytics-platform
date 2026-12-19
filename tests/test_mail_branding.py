@@ -134,3 +134,10 @@ def test_a_notice_names_no_address_but_the_sites_own_and_escapes_what_it_shows()
 def test_every_email_stays_small_so_it_opens_fast() -> None:
     for message in _every_email():
         assert len(message.as_bytes()) < 20_000, message["Subject"]
+
+
+def test_the_code_stands_on_its_own_without_a_box() -> None:
+    body = sign_in_code_html("482913", 10)
+    row = body[body.rindex("<tr", 0, body.index("482913")) : body.index("482913")]
+    assert "border" not in row
+    assert body.count("<table") == 2  # the page and the card: no table around the code

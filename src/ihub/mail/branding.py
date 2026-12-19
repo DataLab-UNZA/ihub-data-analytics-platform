@@ -92,12 +92,10 @@ def _strong(text: str) -> str:
 
 def sign_in_code_html(code: str, valid_minutes: int) -> str:
     """The HTML body of the sign-in code email."""
-    code_box = f"""<tr><td style="padding:28px 32px 0;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" \
-style="border:1px solid {_RULE};border-top:3px solid {_INK};">
-<tr><td align="center" style="padding:22px 12px 22px 24px;font-size:36px;font-weight:700;\
-letter-spacing:0.32em;color:{_INK};font-variant-numeric:tabular-nums;">{escape(code)}</td></tr>
-</table></td></tr>"""
+    # The code stands on its own, large and spaced out, with no box around it.
+    code_row = f"""<tr><td align="center" style="padding:28px 32px 0;font-size:36px;\
+font-weight:700;letter-spacing:0.32em;color:{_INK};font-variant-numeric:tabular-nums;">\
+{escape(code)}</td></tr>"""
     return _page(
         title="Your iHub sign-in code",
         preheader=f"Your IDA sign-in code. It expires in {valid_minutes} minutes.",
@@ -106,7 +104,7 @@ letter-spacing:0.32em;color:{_INK};font-variant-numeric:tabular-nums;">{escape(c
             f"Enter this code on the IDA sign-in page. It expires in {valid_minutes} minutes "
             "and can be used once."
         )
-        + code_box,
+        + code_row,
         warning="If you did not try to sign in, you can ignore this email.<br>"
         + _strong("iHub never asks for your code by phone, email or message."),
     )
