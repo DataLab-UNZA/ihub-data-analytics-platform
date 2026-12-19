@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PUBLICATION_FIELDS, fieldApplies } from '../src/config/reporting.js';
-import { MAX_PDF_BYTES, describe, exportRequest, linkSummary, linkTo, pdfProblem, pdfReview, pdfValues, toData, toForm, valuesFrom, wouldReplace } from '../src/lib/reporting.js';
+import { MAX_PDF_BYTES, describe, doiNotice, exportRequest, linkSummary, linkTo, pdfProblem, pdfReview, pdfValues, toData, toForm, valuesFrom, wouldReplace } from '../src/lib/reporting.js';
 
 const shown = (kind) => PUBLICATION_FIELDS.filter((field) => fieldApplies(field, { publication_type: kind })).map((f) => f.name);
 
@@ -151,4 +151,15 @@ test('a report downloads for the chosen quarter, or for the whole year with no q
     query: 'year=2026&format=xlsx&department_id=unza%2Fnas%2Fchem',
     name: 'research-report-2026.xlsx',
   });
+});
+
+test('the form says what became of a typed DOI instead of falling back to the title in silence', () => {
+  assert.equal(doiNotice('found'), null);
+  assert.equal(doiNotice('none'), null);
+  assert.equal(doiNotice(undefined), null); // an older API that does not say
+  assert.equal(doiNotice('not_searched'), null); // the research data is down: said elsewhere
+  assert.equal(doiNotice('invalid').type, 'warning');
+  assert.match(doiNotice('invalid').title, /10\.1234\/abc/);
+  assert.equal(doiNotice('not_found').type, 'info');
+  assert.match(doiNotice('not_found').title, /No publication with this DOI/);
 });

@@ -74,6 +74,21 @@ def _google(settings: Settings, config: AuthConfig) -> GoogleOAuthClient | None:
     secret = settings.ihub_google_client_secret
     redirect_uri = config.google_redirect_uri
     if not (settings.ihub_google_client_id and secret and redirect_uri):
+        missing = [
+            name
+            for name, value in (
+                ("IHUB_GOOGLE_CLIENT_ID", settings.ihub_google_client_id),
+                ("IHUB_GOOGLE_CLIENT_SECRET", secret),
+                ("IHUB_PUBLIC_URL", redirect_uri),
+            )
+            if not value
+        ]
+        # Half set up means someone meant to offer Google: warn. Not set up at all: say so.
+        log = logger.warning if settings.ihub_google_client_id or secret else logger.info
+        log(
+            "Google sign-in is off, so the login page shows no Google button; missing: %s",
+            ", ".join(missing),
+        )
         return None
     return GoogleOAuthClient(
         settings.ihub_google_client_id,

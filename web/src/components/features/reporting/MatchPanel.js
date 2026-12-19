@@ -2,7 +2,7 @@
 
 import { Alert, Button, Popconfirm, Space, Spin, Tag } from 'antd';
 import { MATCH_BASES, SOURCE_NAMES } from '@/config/reporting';
-import { linkSummary } from '@/lib/reporting';
+import { doiNotice, linkSummary } from '@/lib/reporting';
 
 const candidateId = (candidate) => candidate.records.map((r) => `${r.source_system}:${r.source_record_id}`).join('|');
 
@@ -147,6 +147,9 @@ export default function MatchPanel({ result, searching, link, ignored, replacing
           title="The research data cannot be searched just now."
           description="Enter the publication by hand; it will be reviewed as usual."
         />
+      )}
+      {result?.available && !searching && doiNotice(result.doi_status) && (
+        <Alert showIcon {...doiNotice(result.doi_status)} />
       )}
       {result?.available && !searching && (
         <>

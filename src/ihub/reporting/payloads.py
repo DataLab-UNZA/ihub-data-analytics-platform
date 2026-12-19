@@ -92,8 +92,21 @@ def _web_address(text: str) -> str:
     return text
 
 
+#: Zero-width characters that web pages and PDFs leave in copied text.
+_INVISIBLE = re.compile("[\u200b-\u200d\u2060\ufeff]")
+#: How a DOI is written before the 10. part: as a doi.org address (with or without
+#: http(s)://, www. or dx.) or as "doi:".
+_DOI_PREFIX = re.compile(r"^((https?://)?((www|dx)\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
+
+
 def _doi(text: str) -> str:
-    bare = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:\s*)", "", text.strip(), flags=re.IGNORECASE)
+    """A DOI as the pipeline's ``normalise_doi`` macro stores it: lower case, prefix removed.
+
+    Typed and pasted DOIs must read the same as dropped and harvested ones, or a typed DOI
+    is ignored and the publication search falls back to the title.
+    """
+    bare = _DOI_PREFIX.sub("", _INVISIBLE.sub("", text).strip())
+    bare = re.sub("%2f", "/", bare, flags=re.IGNORECASE).rstrip(".,;")
     if not re.fullmatch(r"10\.\d{4,9}/\S+", bare):
         raise ValueError("A DOI looks like 10.1234/abc.")
     return bare.lower()
