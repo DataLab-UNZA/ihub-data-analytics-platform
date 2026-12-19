@@ -6,7 +6,8 @@ name: Pipeline
 # Then refresh-vm asks the server (ADR-024) to install that release at once; the server's
 # daily ihub-data.timer catches up if this fails.
 # API credentials are secrets of the "pipeline" environment (main only).
-# See docs/DEPLOYMENT.md.
+# The scheduled run can be paused for a few days with scripts/pipeline_pause.py (the gate
+# job below); a run started by hand is never held back. See docs/DEPLOYMENT.md.
 
 on:
   schedule:
@@ -21,8 +22,27 @@ permissions:
   contents: read
 
 jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Is the weekly refresh paused?
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          PIPELINE_PAUSED_UNTIL: ${{ vars.PIPELINE_PAUSED_UNTIL }}
+        run: python3 scripts/pipeline_pause.py check
+
   build-data:
     name: build-data
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     environment: pipeline
     permissions:

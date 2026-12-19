@@ -110,6 +110,19 @@ Then delete `ihub_deploy` from your computer.
 | `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as the release `data-YYYY-MM-DD` (keeps the 5 newest), then asks the server to install it (`refresh-data`) |
 | `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release |
 
+### Pausing the weekly refresh
+
+Before a demonstration nobody wants the Monday refresh to run and possibly fail. On a computer where `gh` is signed in to an account that may change the repository's variables:
+
+```bash
+python scripts/pipeline_pause.py pause                  # skip scheduled runs up to and including the coming Monday
+python scripts/pipeline_pause.py pause --until 2026-12-28
+python scripts/pipeline_pause.py status
+python scripts/pipeline_pause.py resume                 # turn it back on now
+```
+
+The Pipeline's first job (`gate`) reads the variable. A scheduled run is skipped up to and including the date, and the pause ends by itself the day after, so it cannot be forgotten. A run started by hand (Actions → Pipeline → Run workflow) is never held back. The server keeps serving the data release it already has: its daily `ihub-data.timer` only installs the newest release, and a paused week publishes none.
+
 ### Where settings and secrets live
 
 | Name | Kind | Used by |
@@ -117,6 +130,7 @@ Then delete `ihub_deploy` from your computer.
 | `VM_HOST`, `VM_SSH_PORT`, `VM_PUBLIC_URL` | repository **variables** | Deploy to VM, Pipeline |
 | `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` | repository **secrets** | Deploy to VM, Pipeline |
 | `OPENALEX_MAILTO`, `UNZA_STAFF_LIST_URL` | repository **variables** | Pipeline |
+| `PIPELINE_PAUSED_UNTIL` | repository **variable**, set and cleared with `scripts/pipeline_pause.py` (a date; absent normally) | Pipeline |
 | `OPENALEX_API_KEY`, `ORCID_CLIENT_ID`, `ORCID_CLIENT_SECRET`, `OJS_API_TOKEN` | **secrets of the `pipeline` environment** (runs on `main` only) | Pipeline |
 | sign-in, mail and database settings (`IHUB_*`) | `/etc/ihub/api.env`, `web.env`, `postgres.env` **on the server** (section 3) | the containers |
 
