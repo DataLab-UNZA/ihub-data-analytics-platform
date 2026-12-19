@@ -246,6 +246,7 @@ The staff roster and the anonymised student extracts are personal data. They are
 |---|---|
 | staff roster | `/var/lib/ihub/private/staff_roster.csv` |
 | student extracts | `/var/lib/ihub/private/students/*.xlsx` |
+| Moodle activity logs | `/var/lib/ihub/private/learning/*.csv` ([ADR-036](decisions/ADR-036-learning-analytics-from-moodle-logs.md)) |
 
 Nothing automatic touches this folder: deploys, rollbacks, the data refresh and the backup leave it exactly as it is, and CI proves it on every change (`tests/vm/stack_test.sh`, check 8). Never put these files under `/opt/ihub`: the deploy and the installer replace what is there.
 
