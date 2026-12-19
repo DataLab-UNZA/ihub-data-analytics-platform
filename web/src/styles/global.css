@@ -44,8 +44,10 @@
   --c-students: #00a888;
   --c-staff: #c98500;
   --c-learning: #6a4ce2;
+  --c-reporting: #d6457f;
   --brand-ink: #0a0a0a;
   --ease-out: cubic-bezier(0.19, 1, 0.22, 1); /* the website's easing, for sign-in motion */
+  --ease-change: cubic-bezier(0.22, 1, 0.36, 1);
   --shadow-bar: 0 2px 4px rgba(0, 0, 0, 0.04);
 
   --font-body: var(--font-inter), Inter, Helvetica, Arial, sans-serif;
@@ -2217,6 +2219,83 @@ a.bar-list__label {
 .auth .auth__visual-text { animation-delay: 120ms; }
 
 .auth__visual::before { animation: auth-drift 18s var(--ease-out) both; }
+
+/* The iHub website's loader (src/components/brand/DataLoader.js), shown over a sign-in
+   screen while its form is on its way (src/components/auth/SubmitLoader.js). */
+.submit-loader__anchor { display: contents; }
+
+.submit-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  animation: auth-fade 200ms var(--ease-out) both;
+}
+
+
+.data-loader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+}
+
+.data-loader__chart {
+  position: relative;
+  width: 132px;
+  height: 72px;
+}
+
+.data-loader__bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.data-loader__bars span {
+  flex: 1;
+  height: calc(30% + var(--i) * 17%);
+  background: var(--c);
+  border-radius: 4px 4px 0 0;
+  transform-origin: bottom;
+  animation: loader-rise 0.9s var(--ease-change) calc(var(--i) * 0.08s) infinite alternate both;
+}
+
+.data-loader__line {
+  position: absolute;
+  inset: -6px 0 auto;
+  width: 100%;
+  height: 60px;
+  overflow: visible;
+}
+
+.data-loader__line path {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  vector-effect: non-scaling-stroke;
+  animation: loader-draw 0.9s var(--ease-change) 0.1s both;
+}
+
+.data-loader__label {
+  font-size: 11px;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+@keyframes loader-rise { from { transform: scaleY(0.25); } }
+@keyframes loader-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes auth-fade { from { opacity: 0; } }
 
 @keyframes auth-rise {
   from { opacity: 0; transform: translateY(12px); }

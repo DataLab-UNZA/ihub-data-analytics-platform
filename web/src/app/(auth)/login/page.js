@@ -1,5 +1,6 @@
 import AuthPage from '@/components/auth/AuthPage';
 import FlashMessage from '@/components/auth/FlashMessage';
+import SubmitLoader from '@/components/auth/SubmitLoader';
 import { Field, Input } from '@/components/ui/Form';
 import { apiPublicGet } from '@/lib/api';
 import { safeNext } from '@/lib/session';
@@ -41,6 +42,7 @@ export default async function LoginPage({ searchParams }) {
     <a className="btn btn--secondary btn--block btn--google" href={`/auth/google?next=${encodeURIComponent(next)}`}>
       <GoogleMark />
       Continue with Google
+      <SubmitLoader label="IDA · opening Google" />
     </a>
   );
 
@@ -85,6 +87,7 @@ export default async function LoginPage({ searchParams }) {
               Email me a sign-in code
             </button>
             <p className="auth-form__fine">No password: we email you a 6-digit code.</p>
+            <SubmitLoader label="IDA · sending your code" />
           </form>
         )}
       </div>
