@@ -37,6 +37,7 @@ from ihub.auth.errors import (
 )
 from ihub.auth.models import EmailChallenge
 from ihub.auth.store import EmailChallengeRepository
+from ihub.mail.branding import add_branded_html, add_sign_in_html, notice_html
 from ihub.mail.transport import MailDeliveryError, MailTransport
 from ihub.security.events import SecurityEventBus
 
@@ -57,7 +58,7 @@ class EmailSender(Protocol):
 
 
 def sign_in_message(to: str, sender: str, code: str, valid_minutes: int) -> EmailMessage:
-    """The plain-text email that carries a sign-in code."""
+    """The email that carries a sign-in code: plain text, with a branded HTML alternative."""
     message = EmailMessage()
     message["Subject"] = "Your iHub sign-in code"
     message["From"] = sender
@@ -70,11 +71,12 @@ def sign_in_message(to: str, sender: str, code: str, valid_minutes: int) -> Emai
         "iHub never asks for your code by phone, email or message.\n\n"
         "iHub Analytics, University of Zambia\n"
     )
+    add_sign_in_html(message, code, valid_minutes)
     return message
 
 
 def lockout_message(to: str, sender: str, locked_minutes: int) -> EmailMessage:
-    """The plain-text email that tells an address its sign-in codes are paused."""
+    """The email that tells an address its sign-in codes are paused: plain text and HTML."""
     message = EmailMessage()
     message["Subject"] = "iHub sign-in paused after wrong codes"
     message["From"] = sender
@@ -86,6 +88,19 @@ def lockout_message(to: str, sender: str, locked_minutes: int) -> EmailMessage:
         "trying to sign in as you: no action is needed, but you may tell the iHub team.\n"
         "iHub never asks for your code by phone, email or message.\n\n"
         "iHub Analytics, University of Zambia\n"
+    )
+    add_branded_html(
+        message,
+        notice_html(
+            heading=("Too many wrong codes,", "so sign-in is paused."),
+            paragraphs=[
+                "Too many wrong sign-in codes were entered for this address, so signing in "
+                f"with a code is paused for about {locked_minutes} minutes.",
+                "If this was you, wait and ask for a new code. If it was not, someone may be "
+                "trying to sign in as you: no action is needed, but you may tell the iHub team.",
+            ],
+            site=None,
+        ),
     )
     return message
 

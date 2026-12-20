@@ -12,10 +12,10 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
-from ihub.reporting.models import Entry, EntryKind, Period, Unit
+from ihub.reporting.models import Entry, EntryKind, Period, ReportSpan, Unit
 from ihub.reporting.payloads import (
     ACADEMIC_RANKS,
     GrantOutcome,
@@ -67,19 +67,33 @@ _STAFF_OTHERS = ("technical_support", "postdocs", "phd_students", "masters_stude
 
 @dataclass(frozen=True)
 class Quarter:
-    """What a report covers: the chosen departments' approved records for two quarters."""
+    """What a report covers, a quarter or a whole year (ADR-035).
 
-    period: Period
+    The chosen departments' approved records for the span, and for the same span before it.
+    """
+
+    period: ReportSpan
     departments: Sequence[Unit]
     current: Sequence[Entry]
     previous: Sequence[Entry]
     waiting: int  # submitted and not yet approved
 
 
-def last_day(period: Period) -> date:
-    year, month = period.year, period.quarter * 3 + 1
-    first_of_next = date(year + 1, 1, 1) if month > 12 else date(year, month, 1)
-    return first_of_next - timedelta(days=1)
+def last_day(period: ReportSpan) -> date:
+    """The last day of a quarter or year."""
+    return period.last_day()
+
+
+def _as_dict(span: ReportSpan) -> dict[str, int]:
+    """The span as the dashboard reads it: ``{"year": 2026, "quarter": 4}``.
+
+    A year has no quarter.
+    """
+    return (
+        {"year": span.year, "quarter": span.quarter}
+        if isinstance(span, Period)
+        else {"year": span.year}
+    )
 
 
 def quarter_name(period: dict[str, int]) -> str:
@@ -189,9 +203,9 @@ def _headline(figures: dict[str, Any]) -> list[dict[str, str]]:
     def change(kind: EntryKind) -> str:
         row = activity[kind.value]
         if not before:
-            return "No earlier quarter"
+            return f"No earlier {figures['unit']}"
         step = row["current"] - row["previous"]
-        return f"{'+' if step >= 0 else ''}{step} on {quarter_name(before)}"
+        return f"{'+' if step >= 0 else ''}{step} on {figures['previous_name']}"
 
     staffing, grants = figures["staffing"], figures["funding"]["grants"]
     if staffing:
@@ -263,8 +277,11 @@ def summarise(quarter: Quarter) -> dict[str, Any]:
     end = last_day(quarter.period).isoformat()
     before = quarter.period.previous()
     figures: dict[str, Any] = {
-        "period": {"year": quarter.period.year, "quarter": quarter.period.quarter},
-        "previous": {"year": before.year, "quarter": before.quarter} if before else None,
+        "period": _as_dict(quarter.period),
+        "previous": _as_dict(before) if before else None,
+        "unit": quarter.period.unit,
+        "period_name": quarter.period.name,
+        "previous_name": before.name if before else None,
         "waiting": quarter.waiting,
         "activity": [
             {

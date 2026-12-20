@@ -8,12 +8,14 @@ from __future__ import annotations
 import io
 
 from docx import Document
+from docx.document import Document as WordDocument
 from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
+from ihub.reporting import letterhead
 from ihub.reporting.charts import render_all
 from ihub.reporting.report import NONE, Part, Report, clean
 
@@ -30,9 +32,21 @@ def _landscape(document: Document) -> None:
     document.styles["Normal"].font.size = Pt(10)
 
 
+def _letterhead(document: WordDocument) -> None:
+    crest = document.add_paragraph()
+    crest.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    crest.add_run().add_picture(io.BytesIO(letterhead.crest_png()), height=Cm(2.4))
+    heading = document.add_paragraph()
+    heading.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = heading.add_run(letterhead.UNIVERSITY)
+    run.bold = True
+    run.font.name = letterhead.FONT
+    run.font.size = Pt(letterhead.SIZE_PT)
+
+
 def _cover(document: Document, report: Report) -> None:
+    _letterhead(document)
     for text in (
-        "THE UNIVERSITY OF ZAMBIA",
         "DIRECTORATE OF RESEARCH AND DEVELOPMENT",
         "RESEARCH PROGRESS REPORT",
     ):

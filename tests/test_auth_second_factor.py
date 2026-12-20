@@ -393,10 +393,8 @@ def test_an_administrator_resets_a_lost_app(
     )
     assert reset.status_code == 200, reset.text
     assert not h.service.second_factor_status(principal(h, signed_in(h))).enrolled
-    assert (
-        mail.to(STAFF)[-1]
-        .get_content()
-        .startswith("Two-step sign-in for your iHub account was removed by an administrator")
+    assert _plain(mail.to(STAFF)[-1]).startswith(
+        "Two-step sign-in for your iHub account was removed by an administrator"
     )
     assert "second_factor_removed" in [event.kind for event in h.store.audit.recent(10)]
     with pytest.raises(NotFoundError):
@@ -419,7 +417,7 @@ def test_holders_of_sensitive_roles_are_told_of_each_sign_in(
     assert mail.to(STAFF) == []  # a member is not emailed
     signed_in(h, ADMIN)
     [notice] = mail.to(ADMIN)
-    body = notice.get_content()
+    body = _plain(notice)
     assert notice["Subject"] == "New sign-in to your iHub account"
     assert "an emailed code, without two-step sign-in" in body
     assert WARNING in body
@@ -438,9 +436,8 @@ def test_a_role_change_signs_the_user_out_and_tells_every_administrator(
         [notice] = [
             item for item in mail.to(address) if item["Subject"] == "An iHub role was changed"
         ]
-        assert (
-            f"The role of {STAFF} changed from member to executive, by {ADMIN}."
-            in notice.get_content()
+        assert f"The role of {STAFF} changed from member to executive, by {ADMIN}." in _plain(
+            notice
         )
     with pytest.raises(InvalidTokenError):
         h.service.refresh(staff.refresh_token)
@@ -454,6 +451,12 @@ def test_a_notice_that_cannot_be_sent_never_stops_a_sign_in(
     assert "Account notice not sent" in caplog.text
 
 
+def _plain(message: EmailMessage) -> str:
+    part = message.get_body(preferencelist=("plain",))
+    assert part is not None
+    return part.get_content()
+
+
 def test_without_mail_no_notice_is_attempted(h: Harness) -> None:
     AccountNotices(None, "", None).new_sign_in(ADMIN, h.clock(), "google", True)
 
@@ -461,5 +464,9 @@ def test_without_mail_no_notice_is_attempted(h: Harness) -> None:
 def test_the_sign_in_code_email_warns_against_sharing_the_code() -> None:
     from ihub.auth.email_codes import sign_in_message
 
-    body = sign_in_message("a@unza.ac.zm", "ihub@unza.ac.zm", "123456", 10).get_content()
+    plain = sign_in_message("a@unza.ac.zm", "ihub@unza.ac.zm", "123456", 10).get_body(
+        preferencelist=("plain",)
+    )
+    assert plain is not None
+    body = plain.get_content()
     assert "iHub never asks for your code by phone, email or message." in body

@@ -102,6 +102,29 @@ export function wouldReplace(current, proposed, kind = 'publication') {
     .map((field) => field.label);
 }
 
+/**
+ * What to tell staff about the DOI they typed, from the matches API's `doi_status`, or null
+ * when there is nothing to say. A DOI that cannot be read, or is not in the research data,
+ * must be said plainly: otherwise a title match for another publication looks like its result.
+ */
+export function doiNotice(status) {
+  if (status === 'invalid') {
+    return {
+      type: 'warning',
+      title: 'This does not look like a DOI. A DOI looks like 10.1234/abc.',
+      description: 'Paste it again from the publication, or leave the DOI empty.',
+    };
+  }
+  if (status === 'not_found') {
+    return {
+      type: 'info',
+      title: 'No publication with this DOI is in the research data.',
+      description: 'Check the DOI, or enter the details by hand. Publications with a different DOI are not offered.',
+    };
+  }
+  return null;
+}
+
 /** "OpenAlex, ORCID": the sources a linked publication was found in. */
 export function linkSummary(match) {
   const names = (match?.records ?? []).map((r) => SOURCE_NAMES[r.source_system] ?? r.source_system);
@@ -191,4 +214,15 @@ export function currentQuarter(now = new Date()) {
     .formatToParts(now)
     .reduce((all, part) => ({ ...all, [part.type]: part.value }), {});
   return { year: Number(parts.year), quarter: Math.ceil(Number(parts.month) / 3) };
+}
+
+/**
+ * The query and file name of a report download: the chosen quarter's, or with `span` "year"
+ * the whole year's (ADR-035). The department, when one is chosen, applies to both.
+ */
+export function exportRequest({ year, quarter }, departmentId, format, span = 'quarter') {
+  const params = { year: String(year), ...(span === 'quarter' ? { quarter: String(quarter) } : {}), format };
+  if (departmentId) params.department_id = departmentId;
+  const key = span === 'quarter' ? `${year}-Q${quarter}` : `${year}`;
+  return { query: new URLSearchParams(params).toString(), name: `research-report-${key}.${format}` };
 }

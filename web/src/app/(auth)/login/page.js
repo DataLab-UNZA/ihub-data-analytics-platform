@@ -1,5 +1,6 @@
 import AuthPage from '@/components/auth/AuthPage';
 import FlashMessage from '@/components/auth/FlashMessage';
+import SubmitLoader from '@/components/auth/SubmitLoader';
 import { Field, Input } from '@/components/ui/Form';
 import { apiPublicGet } from '@/lib/api';
 import { safeNext } from '@/lib/session';
@@ -36,10 +37,20 @@ export default async function LoginPage({ searchParams }) {
   const domain = methods.allowed_domain;
   const anyDomain = domain === '*' || !domain;
 
+  const google = methods.google && (
+    // A plain link, not <Link>: the route handler redirects the browser to Google.
+    <a className="btn btn--secondary btn--block btn--google" href={`/auth/google?next=${encodeURIComponent(next)}`}>
+      <GoogleMark />
+      Continue with Google
+      <SubmitLoader label="IDA · opening Google" />
+    </a>
+  );
+
   return (
     <AuthPage
-      title="Welcome back!"
-      lead={anyDomain ? 'Sign in to see your research analytics.' : `Sign in with your @${domain} account.`}
+      title="Welcome back,"
+      titleStrong="sign in to IDA."
+      lead={anyDomain ? 'Research analytics for the University of Zambia.' : `Use your @${domain} account.`}
       footer={
         <>
           New here? <strong>Your first sign-in creates your account.</strong>
@@ -54,6 +65,11 @@ export default async function LoginPage({ searchParams }) {
           </p>
         )}
 
+        {/* Google first: one click for most staff. The emailed code is the fallback. */}
+        {google}
+
+        {methods.google && methods.email_code && <p className="auth-form__divider">or use your email</p>}
+
         {methods.email_code && (
           <form className="auth-form" action="/auth/email" method="post">
             <input type="hidden" name="next" value={next} />
@@ -63,7 +79,7 @@ export default async function LoginPage({ searchParams }) {
                 name="email"
                 type="email"
                 autoComplete="email"
-                placeholder={anyDomain ? 'Enter your email' : `name@${domain}`}
+                placeholder={anyDomain ? 'name@unza.ac.zm' : `name@${domain}`}
                 required
               />
             </Field>
@@ -71,17 +87,8 @@ export default async function LoginPage({ searchParams }) {
               Email me a sign-in code
             </button>
             <p className="auth-form__fine">No password: we email you a 6-digit code.</p>
+            <SubmitLoader label="IDA · sending your code" />
           </form>
-        )}
-
-        {methods.google && methods.email_code && <p className="auth-form__divider">or</p>}
-
-        {methods.google && (
-          // A plain link, not <Link>: the route handler redirects the browser to Google.
-          <a className="btn btn--secondary btn--block btn--google" href={`/auth/google?next=${encodeURIComponent(next)}`}>
-            <GoogleMark />
-            Sign in with Google
-          </a>
         )}
       </div>
     </AuthPage>

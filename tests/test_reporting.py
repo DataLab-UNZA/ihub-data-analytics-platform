@@ -27,7 +27,7 @@ from ihub.auth.errors import (
 )
 from ihub.auth.models import Principal
 from ihub.auth.rbac import ROLE_PERMISSIONS, Permission, Role
-from ihub.reporting import charts, payloads
+from ihub.reporting import charts, letterhead, payloads
 from ihub.reporting.export_docx import to_docx
 from ihub.reporting.export_pdf import to_pdf
 from ihub.reporting.export_pptx import to_pptx
@@ -40,6 +40,7 @@ from ihub.reporting.models import (
     EntryStatus,
     Period,
     PeriodStatus,
+    ReportingYear,
     Unit,
     UnitRole,
 )
@@ -1340,7 +1341,8 @@ def test_the_slides_follow_the_research_board_presentation(world: World) -> None
         "Thank you",
     ]
     assert "Assistant Dean (Research)" in _slide_text(_bytes(show))
-    pictures = [s for slide in show.slides for s in slide.shapes if s.shape_type == 13]
+    charts = list(show.slides)[1:]  # the cover's one picture is the crest
+    pictures = [s for slide in charts for s in slide.shapes if s.shape_type == 13]
     assert len(pictures) == 4  # staffing, radar, donut and columns
 
 
@@ -1432,3 +1434,124 @@ def test_the_api_offers_the_four_formats(api) -> None:
         assert response.status_code == 200, name
         assert response.headers["content-type"] == media_type
         assert response.headers["content-disposition"].endswith(f'-2026-Q4.{name}"')
+
+
+# --- annual reports and the university heading (ADR-035) ------------------------------------------
+
+Y2026 = ReportingYear(2026)
+
+
+def test_a_reporting_year_names_itself_and_knows_the_year_before() -> None:
+    assert (Y2026.key, Y2026.name, Y2026.label) == ("2026", "2026", "Year 2026")
+    assert Y2026.previous() == ReportingYear(2025)
+    assert ReportingYear(2020).previous() is None
+    assert Y2026.periods() == [Period(2026, q) for q in (1, 2, 3, 4)]
+    assert Y2026.last_day() == date(2026, 12, 31)
+    assert (Q4.key, Q4.name, Q4.label) == ("2026-Q4", "Q4 2026", "4th quarter 2026")
+    with pytest.raises(ValueError, match="2020"):
+        ReportingYear(2019)
+
+
+def test_a_year_covers_its_four_quarters_and_compares_with_the_year_before(world: World) -> None:
+    for quarter in (1, 3, 4):
+        paper = {**PAPER, "title": f"Paper of Q{quarter}", "doi": f"10.1000/q{quarter}"}
+        _record(world, EntryKind.PUBLICATION, paper, period=Period(2026, quarter))
+    _record(world, EntryKind.PUBLICATION, {**PAPER, "doi": "10.1000/old"}, period=Period(2025, 2))
+    year = world.service.year(world.dean, Y2026)
+    figures = summarise(year)
+    [publications] = [row for row in figures["activity"] if row["kind"] == "publication"]
+    assert (publications["current"], publications["previous"]) == (3, 1)
+    assert figures["headline"][0]["note"] == "+2 on 2025"
+    report = build_report(year, SCHOOL.name, date(2026, 12, 31), 2)
+    assert report.period == "Year 2026"
+    assert "Paper of Q1" in _word_text(to_docx(report))
+
+
+def test_an_activity_reported_in_two_quarters_counts_once_in_the_year(world: World) -> None:
+    _record(world, EntryKind.PUBLICATION, PAPER, period=Period(2026, 3))
+    _record(world, EntryKind.PUBLICATION, PAPER, period=Q4)
+    [publications] = [
+        row
+        for row in summarise(world.service.year(world.dean, Y2026))["activity"]
+        if row["kind"] == "publication"
+    ]
+    assert publications["current"] == 1
+
+
+def test_a_year_takes_each_departments_latest_staffing_return_not_their_sum(world: World) -> None:
+    _record(world, EntryKind.STAFFING, STAFFING, period=Period(2026, 2))
+    _record(world, EntryKind.STAFFING, {**STAFFING, "professors_female": 3}, period=Q4)
+    by_year = summarise(world.service.year(world.dean, Y2026))["staffing"]
+    by_quarter = summarise(world.service.quarter(world.dean, Q4))["staffing"]
+    assert by_year == by_quarter  # the year ends with Q4's return, counted once
+
+
+def _heading_runs_docx(content: bytes) -> list:
+    document = Document(io.BytesIO(content))
+    return [r for p in document.paragraphs for r in p.runs if r.text == letterhead.UNIVERSITY]
+
+
+@pytest.mark.parametrize("annual", [False, True])
+def test_every_report_is_headed_by_the_university_in_times_new_roman_16(
+    world: World, annual: bool
+) -> None:
+    _full_quarter(world)
+    covered = (
+        world.service.year(world.dean, Y2026) if annual else world.service.quarter(world.dean, Q4)
+    )
+    report = build_report(covered, SCHOOL.name, date(2026, 12, 31), 2)
+
+    word = to_docx(report)
+    [run] = _heading_runs_docx(word)
+    assert (run.font.name, run.font.size.pt, run.bold) == ("Times New Roman", 16, True)
+    assert Document(io.BytesIO(word)).inline_shapes  # the crest
+
+    slides = Presentation(io.BytesIO(to_pptx(report)))
+    cover = slides.slides[0]
+    runs = [
+        r
+        for shape in cover.shapes
+        if shape.has_text_frame
+        for p in shape.text_frame.paragraphs
+        for r in p.runs
+        if r.text == letterhead.UNIVERSITY
+    ]
+    assert [(r.font.name, r.font.size.pt, r.font.bold) for r in runs] == [
+        ("Times New Roman", 16, True)
+    ]
+    assert any(shape.shape_type == 13 for shape in cover.shapes)  # 13: a picture
+
+    sheet = load_workbook(io.BytesIO(to_xlsx(report))).worksheets[0]
+    cell = next(c for row in sheet.iter_rows() for c in row if c.value == letterhead.UNIVERSITY)
+    assert (cell.font.name, cell.font.size, cell.font.bold) == ("Times New Roman", 16, True)
+    assert sheet._images  # pyright: ignore[reportAttributeAccessIssue]  # the crest
+
+    pdf = PdfReader(io.BytesIO(to_pdf(report)))
+    if pdf.is_encrypted:
+        pdf.decrypt("")
+    first = pdf.pages[0]
+    assert letterhead.UNIVERSITY in (first.extract_text() or "")
+    fonts = first["/Resources"]["/Font"]  # pyright: ignore[reportIndexIssue]
+    assert "/Times-Bold" in {font.get_object()["/BaseFont"] for font in fonts.values()}  # pyright: ignore[reportAttributeAccessIssue]
+    assert first.images  # the crest
+
+
+def test_the_crest_is_a_png_shipped_with_the_package() -> None:
+    assert letterhead.crest_png().startswith(b"\x89PNG")
+    assert (letterhead.FONT, letterhead.SIZE_PT) == ("Times New Roman", 16)
+
+
+def test_an_annual_export_is_named_and_audited_as_the_year(world: World) -> None:
+    _full_quarter(world)
+    world.service.export(world.dean, Y2026, "pdf")
+    event = world.service.audit(world.admin)[0]
+    assert (event.action, event.entity_id) == ("EXPORT_REPORT", f"{SCHOOL.unit_id}:2026")
+
+
+def test_annual_exports_over_the_api(api) -> None:
+    _, admin, _, _ = api
+    response = admin.get("/api/reporting/export", params={"year": 2026, "format": "xlsx"})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="research-report-2026.xlsx"'
+    )

@@ -253,7 +253,7 @@ def test_a_real_deployment_gives_the_demo_emails_nothing_without_a_code(
 
     class Recording:
         def send(self, message) -> None:
-            mail.append(message.get_content())
+            mail.append(message.get_body(preferencelist=("plain",)).get_content())
 
     register_transport("demo-test", lambda settings: Recording())
     auth = build_auth_service(

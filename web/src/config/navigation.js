@@ -23,6 +23,7 @@ export const NAV_ITEMS = [
     ],
   },
   { id: 'students', label: 'Students', href: '/students', permission: 'students:read' },
+  { id: 'learning', label: 'Learning', href: '/learning', permission: 'learning:read' },
   {
     id: 'people',
     label: 'Organisation',

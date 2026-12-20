@@ -8,6 +8,7 @@ import EChart from '@/components/charts/EChart';
 import { bff, download } from '@/components/features/explore/client';
 import Card, { CardHeader } from '@/components/ui/Card';
 import KpiGrid from '@/components/ui/Kpi';
+import { exportRequest } from '@/lib/reporting';
 import { activityOption, projectsOption, publicationsOption, quarterName, staffingOption } from '@/lib/reporting-charts';
 
 const FIRST_YEAR = 2025;
@@ -149,20 +150,25 @@ function Departments({ departments, activity }) {
   );
 }
 
-/** The report of the chosen quarter and departments, in the format chosen from the menu. */
-function Exports({ query, period }) {
+/**
+ * The report of the chosen departments, for the chosen quarter or the whole year (ADR-035),
+ * in the format chosen from the menu.
+ */
+function Exports({ period, departmentId }) {
   const { message } = App.useApp();
   const [busy, setBusy] = useState(null);
 
-  const take = async (format) => {
-    setBusy(format);
+  const take = async (choice) => {
+    const [span, format] = choice.split(':');
+    const { query, name } = exportRequest(period, departmentId, format, span);
+    setBusy(choice);
     try {
-      const response = await fetch(`/bff/reporting/export?${query}&format=${format}`, { cache: 'no-store' });
+      const response = await fetch(`/bff/reporting/export?${query}`, { cache: 'no-store' });
       if (!response.ok) {
         const problem = await response.json().catch(() => null);
         throw new Error(problem?.detail ?? 'The report could not be made. Try again.');
       }
-      download(await response.blob(), `research-report-${period.year}-Q${period.quarter}.${format}`);
+      download(await response.blob(), name);
     } catch (error) {
       message.error(error.message);
     } finally {
@@ -170,16 +176,22 @@ function Exports({ query, period }) {
     }
   };
 
-  const items = FORMATS.map((format) => ({
-    key: format.key,
-    icon: format.icon,
-    label: (
-      <span className="reporting-format">
-        <span>{format.label}</span>
-        <span className="reporting-help">{format.detail}</span>
-      </span>
-    ),
-  }));
+  const formats = (span) =>
+    FORMATS.map((format) => ({
+      key: `${span}:${format.key}`,
+      icon: format.icon,
+      label: (
+        <span className="reporting-format">
+          <span>{format.label}</span>
+          <span className="reporting-help">{format.detail}</span>
+        </span>
+      ),
+    }));
+  const items = [
+    { type: 'group', key: 'quarter', label: `Quarter ${period.quarter}, ${period.year}`, children: formats('quarter') },
+    { type: 'divider' },
+    { type: 'group', key: 'year', label: `Annual report, ${period.year}`, children: formats('year') },
+  ];
   return (
     <Dropdown trigger={['click']} disabled={Boolean(busy)} menu={{ items, onClick: ({ key }) => take(key) }}>
       <Button type="primary" icon={<DownloadOutlined />} loading={Boolean(busy)}>
@@ -229,7 +241,7 @@ export default function QuarterDashboard({ departments, start }) {
           options={[{ value: '', label: 'All I may see' }, ...departments.map((d) => ({ value: d.unit_id, label: d.name }))]}
         />
         <span className="reporting-toolbar__space" />
-        <Exports query={query} period={period} />
+        <Exports period={period} departmentId={departmentId} />
         <Link href="/reporting">Back to records</Link>
       </div>
 

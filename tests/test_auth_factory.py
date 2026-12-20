@@ -54,3 +54,28 @@ def test_google_is_offered_only_when_fully_configured(tmp_path: Path) -> None:
         ihub_public_url="http://localhost:3000",
     )
     assert build_auth_service(full).methods["google"] is True
+
+
+def test_a_half_configured_google_sign_in_says_what_is_missing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The button only shows when all three are set: adding the redirect address in the
+    # Google Cloud console is not enough, so the log must name what the server lacks.
+    partial = settings(tmp_path, ihub_env="development", ihub_google_client_id="id")
+    with caplog.at_level("WARNING"):
+        assert build_auth_service(partial).methods["google"] is False
+    assert "Google sign-in is off" in caplog.text
+    assert "IHUB_GOOGLE_CLIENT_SECRET" in caplog.text
+    assert "IHUB_PUBLIC_URL" in caplog.text
+    assert "IHUB_GOOGLE_CLIENT_ID" not in caplog.text.split("missing:")[1]
+
+
+def test_without_any_google_setting_it_is_noted_but_not_warned(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    unused = settings(tmp_path, ihub_env="development", ihub_public_url="https://x.test")
+    with caplog.at_level("INFO"):
+        build_auth_service(unused)
+    [record] = [r for r in caplog.records if "Google sign-in is off" in r.getMessage()]
+    assert record.levelname == "INFO"
+    assert "IHUB_GOOGLE_CLIENT_ID, IHUB_GOOGLE_CLIENT_SECRET" in record.getMessage()

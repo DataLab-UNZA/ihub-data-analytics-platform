@@ -30,6 +30,7 @@ from ihub.reporting.models import (
     EntryStatus,
     Period,
     PeriodStatus,
+    ReportingYear,
     UnitRole,
 )
 from ihub.reporting.payloads import normalise_doi, title_of
@@ -220,13 +221,17 @@ def _add_document_routes(router: APIRouter) -> None:
         service: Reporting,
         *,
         year: Year,
-        quarter: Quarter,
         format_: Annotated[Literal["docx", "pdf", "xlsx", "pptx"], Query(alias="format")],
+        quarter: Annotated[int | None, Query(ge=1, le=4)] = None,
         department_id: Annotated[str | None, Query(max_length=200)] = None,
     ) -> Response:
-        """The quarter's report as a file, from approved records the person may see."""
-        content = service.export(principal, Period(year, quarter), format_, department_id or None)
-        name = f"research-report-{year}-Q{quarter}.{format_}"
+        """A quarter's report as a file, or the year's with no quarter (ADR-035).
+
+        Built from the approved records the person may see.
+        """
+        span = Period(year, quarter) if quarter else ReportingYear(year)
+        content = service.export(principal, span, format_, department_id or None)
+        name = f"research-report-{span.key}.{format_}"
         return Response(
             content,
             media_type=MEDIA_TYPES[format_],
@@ -248,6 +253,15 @@ def _add_document_routes(router: APIRouter) -> None:
         data = await _read_pdf(request)
         details = await run_in_threadpool(service.pdf_details, principal, data)
         return {"pages": details.pages, "proposals": [asdict(p) for p in details.proposals]}
+
+
+def _doi_status(typed: str, doi: str | None, found: bool | None) -> str:
+    """What became of the DOI typed, so the form can say so rather than search silently."""
+    if doi is None:
+        return "invalid" if typed.strip() else "none"
+    if found is None:
+        return "not_searched"  # the research data could not be read
+    return "found" if found else "not_found"
 
 
 def _add_lookup_routes(router: APIRouter) -> None:
@@ -286,8 +300,9 @@ def _add_lookup_routes(router: APIRouter) -> None:
 
         Also lists records of this quarter that may already report it. Nothing is fetched.
         """
+        doi = normalise_doi(params.doi)
         query = MatchQuery(
-            doi=normalise_doi(params.doi),
+            doi=doi,
             title=params.title,
             year=params.publication_year,
             first_author=params.first_author,
@@ -308,6 +323,7 @@ def _add_lookup_routes(router: APIRouter) -> None:
                 for position, candidate in enumerate(result.candidates)
             ],
             "possible_duplicates": duplicates,
+            "doi_status": _doi_status(params.doi, doi, result.doi_found),
         }
 
     @router.get("/summary")

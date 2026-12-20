@@ -185,7 +185,7 @@ install -d -o ihub -g ihub -m 755 "$HOME_DIR" "$STACK_DIR"
 install -d -o root -g root -m 755 "$DATA_DIR"
 # The containers run as uid $APP_UID: the data refresh writes data/, the API reads both.
 install -d -o "$APP_UID" -g "$APP_UID" -m 750 "$DATA_DIR/data"
-install -d -o "$APP_UID" -g "$APP_UID" -m 700 "$DATA_DIR/private" "$DATA_DIR/private/students"
+install -d -o "$APP_UID" -g "$APP_UID" -m 700 "$DATA_DIR/private" "$DATA_DIR/private/students" "$DATA_DIR/private/learning"
 install -d -o root -g root -m 700 "$BACKUP_DIR"
 # HTTPS (ADR-029): the certificate, and the challenge files Let's Encrypt fetches.
 install -d -o root -g root -m 755 "$DATA_DIR/letsencrypt" "$DATA_DIR/acme"

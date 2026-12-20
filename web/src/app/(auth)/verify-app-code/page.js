@@ -4,6 +4,7 @@ import Link from 'next/link';
 import AuthPage from '@/components/auth/AuthPage';
 import FlashMessage from '@/components/auth/FlashMessage';
 import OtpInput from '@/components/auth/OtpInput';
+import SubmitLoader from '@/components/auth/SubmitLoader';
 import Button from '@/components/ui/Button';
 import { Field, Input } from '@/components/ui/Form';
 import { STEP_COOKIE, readStep } from '@/lib/session';
@@ -22,7 +23,8 @@ export default async function VerifyAppCodePage() {
     <AuthPage title="Two-step sign-in" lead="Enter the 6-digit code from your authenticator app." headClassName="mb-20" tall>
       <form className="auth-form" action="/auth/second-step" method="post">
         <FlashMessage />
-        <OtpInput />
+        <OtpInput autoSubmit />
+        <SubmitLoader />
         <Button className="mt-12" type="submit">
           Verify &amp; continue
         </Button>

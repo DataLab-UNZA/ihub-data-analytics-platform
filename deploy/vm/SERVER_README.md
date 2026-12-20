@@ -14,7 +14,7 @@ files, backups, timers, disk).
 | `/opt/ihub/stack` | the live `compose.yaml`, Nginx and PostgreSQL configuration, and `.env` naming the live commit | each deploy |
 | `/etc/ihub/api.env`, `web.env`, `postgres.env`, `owner.env` | settings and secrets (SMTP, sign-in secret, database passwords); the API logs in as `ihub_app`, and only the `migrate` and `warehouse` jobs read the owner's URL in `owner.env` | a person, with `sudo nano` |
 | `/var/lib/ihub/data` | the research data file `ihub.duckdb` (and `.previous`, `.release`) | the data refresh |
-| `/var/lib/ihub/private` | personal data: `staff_roster.csv` and `students/*.xlsx` (owner 10001, mode 600) | a person only; nothing automatic touches it |
+| `/var/lib/ihub/private` | personal data: `staff_roster.csv`, `students/*.xlsx` and `learning/*.csv` (owner 10001, mode 600) | a person only; nothing automatic touches it |
 | `/var/backups/ihub` | daily database dumps, 14 days kept | the backup timer |
 | Docker volume `ihub_pgdata` | PostgreSQL's data (accounts, saved dashboards, reporting, research marts) | the app |
 | `/usr/local/sbin/ihub-deploy` | the only command GitHub's key may run: deploy a commit, or `refresh-data` | `install.sh` |

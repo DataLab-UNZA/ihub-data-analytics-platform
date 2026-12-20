@@ -120,7 +120,9 @@ def test_without_a_sender_the_method_is_unavailable(tmp_path: Path) -> None:
 
 def test_the_email_says_how_long_the_code_lasts() -> None:
     message = sign_in_message(STAFF, "ihub-noreply@unza.ac.zm", "123456", 10)
-    body = message.get_content()
+    plain = message.get_body(preferencelist=("plain",))
+    assert plain is not None
+    body = plain.get_content()
     assert message["To"] == STAFF and message["Subject"] == "Your iHub sign-in code"
     assert "123456" in body and "10 minutes" in body and "used once" in body
 

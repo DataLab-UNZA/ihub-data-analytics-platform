@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -72,6 +72,87 @@ class Period:
         if self.quarter > 1:
             return Period(self.year, self.quarter - 1)
         return Period(self.year - 1, 4) if self.year > 2020 else None
+
+    @property
+    def key(self) -> str:
+        """``2026-Q4``: for file names and the audit log."""
+        return f"{self.year}-Q{self.quarter}"
+
+    @property
+    def name(self) -> str:
+        """``Q4 2026``: short, for comparisons such as "+2 on Q3 2026"."""
+        return f"Q{self.quarter} {self.year}"
+
+    @property
+    def label(self) -> str:
+        """``4th quarter 2026``: on a report's cover."""
+        return f"{('1st', '2nd', '3rd', '4th')[self.quarter - 1]} quarter {self.year}"
+
+    @property
+    def unit(self) -> str:
+        """What one period is called in a sentence: "quarter"."""
+        return "quarter"
+
+    def periods(self) -> list[Period]:
+        """The reporting quarters this period covers: itself."""
+        return [self]
+
+    def last_day(self) -> date:
+        """The last day of the quarter."""
+        month = self.quarter * 3 + 1
+        first_of_next = date(self.year + 1, 1, 1) if month > 12 else date(self.year, month, 1)
+        return first_of_next - timedelta(days=1)
+
+
+@dataclass(frozen=True, order=True)
+class ReportingYear:
+    """A calendar year of reporting: its four quarters together, for an annual report (ADR-035).
+
+    It answers the same questions as :class:`Period` (``key``, ``name``, ``label``, ``unit``,
+    ``periods``, ``last_day`` and ``previous``), so a report is built the same way for either.
+    """
+
+    year: int
+
+    def __post_init__(self) -> None:
+        if not 2020 <= self.year <= 2100:
+            raise ValueError("The year must be between 2020 and 2100.")
+
+    def previous(self) -> ReportingYear | None:
+        """The year before, or None before reporting could begin."""
+        return ReportingYear(self.year - 1) if self.year > 2020 else None
+
+    @property
+    def key(self) -> str:
+        """``2026``: for file names and the audit log."""
+        return str(self.year)
+
+    @property
+    def name(self) -> str:
+        """``2026``: the short name in figures and notes."""
+        return str(self.year)
+
+    @property
+    def label(self) -> str:
+        """``Year 2026``: the period line on a report's cover."""
+        return f"Year {self.year}"
+
+    @property
+    def unit(self) -> str:
+        """What the span is called in a sentence: "year"."""
+        return "year"
+
+    def periods(self) -> list[Period]:
+        """The year's four reporting quarters, in order."""
+        return [Period(self.year, quarter) for quarter in (1, 2, 3, 4)]
+
+    def last_day(self) -> date:
+        """31 December of the year."""
+        return date(self.year, 12, 31)
+
+
+#: What a report covers: one quarter or a whole year.
+ReportSpan = Period | ReportingYear
 
 
 @dataclass(frozen=True)

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { Dropdown, Menu, Switch } from 'antd';
 import { DownOutlined, LogoutOutlined, MoonOutlined, PlusOutlined, SunOutlined, UserOutlined } from '@ant-design/icons';
+import BrandMark from '@/components/brand/BrandMark';
 import Avatar from '@/components/ui/Avatar';
 import { NAV_ITEMS, activePath } from '@/config/navigation';
 import { roleLabel } from '@/config/roles';
@@ -52,6 +53,9 @@ export default function Header({ active, user, refreshed, modules = {} }) {
             </span>
           ),
         },
+        ...(refreshed
+          ? [{ key: 'refreshed', disabled: true, label: <span className="header__menu-who">Data refreshed {refreshed}</span> }]
+          : []),
         { key: 'account', icon: <UserOutlined />, label: <Link href="/account">My account</Link> },
         {
           key: 'theme',
@@ -80,19 +84,14 @@ export default function Header({ active, user, refreshed, modules = {} }) {
 
   return (
     <header className="header">
-      <Link className="header__brand" href="/dashboards" aria-label="iHub Analytics home">
-        <svg className="header__mark" viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="3" y="12" width="4" height="9" />
-          <rect x="10" y="7" width="4" height="14" />
-          <rect x="17" y="3" width="4" height="18" />
-        </svg>
-        <span className="header__name">iHub</span>
+      <Link className="header__brand" href="/dashboards" aria-label="IDA, iHub Dynamic Analytics, home">
+        <BrandMark />
       </Link>
 
-      <Menu className="header__menu" mode="horizontal" selectedKeys={selected} items={items} disabledOverflow />
+      <Menu className="header__menu" mode="horizontal" selectedKeys={selected} items={items} />
 
       <div className="header__right">
-        {refreshed && (
+        {refreshed && !user && (
           <span className="header__refreshed" title="When the data was last rebuilt">
             Data refreshed {refreshed}
           </span>

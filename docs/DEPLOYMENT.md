@@ -110,6 +110,19 @@ Then delete `ihub_deploy` from your computer.
 | `Pipeline` (`pipeline.yml`) | Mondays 02:00 UTC (GitHub often starts it hours late); by hand | runs `python -m ihub.ingest` and `dbt build`, publishes `ihub.duckdb` as the release `data-YYYY-MM-DD` (keeps the 5 newest), then asks the server to install it (`refresh-data`) |
 | `Context pack` (`context-pack.yml`) | every push to `main`, issue changes; by hand | rebuilds the context pack for Claude chats and publishes it on the `context-pack` release |
 
+### Pausing the weekly refresh
+
+Before a demonstration nobody wants the Monday refresh to run and possibly fail. On a computer where `gh` is signed in to an account that may change the repository's variables:
+
+```bash
+python scripts/pipeline_pause.py pause                  # skip scheduled runs up to and including the coming Monday
+python scripts/pipeline_pause.py pause --until 2026-12-28
+python scripts/pipeline_pause.py status
+python scripts/pipeline_pause.py resume                 # turn it back on now
+```
+
+The Pipeline's first job (`gate`) reads the variable. A scheduled run is skipped up to and including the date, and the pause ends by itself the day after, so it cannot be forgotten. A run started by hand (Actions → Pipeline → Run workflow) is never held back. The server keeps serving the data release it already has: its daily `ihub-data.timer` only installs the newest release, and a paused week publishes none.
+
 ### Where settings and secrets live
 
 | Name | Kind | Used by |
@@ -117,6 +130,7 @@ Then delete `ihub_deploy` from your computer.
 | `VM_HOST`, `VM_SSH_PORT`, `VM_PUBLIC_URL` | repository **variables** | Deploy to VM, Pipeline |
 | `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` | repository **secrets** | Deploy to VM, Pipeline |
 | `OPENALEX_MAILTO`, `UNZA_STAFF_LIST_URL` | repository **variables** | Pipeline |
+| `PIPELINE_PAUSED_UNTIL` | repository **variable**, set and cleared with `scripts/pipeline_pause.py` (a date; absent normally) | Pipeline |
 | `OPENALEX_API_KEY`, `ORCID_CLIENT_ID`, `ORCID_CLIENT_SECRET`, `OJS_API_TOKEN` | **secrets of the `pipeline` environment** (runs on `main` only) | Pipeline |
 | sign-in, mail and database settings (`IHUB_*`) | `/etc/ihub/api.env`, `web.env`, `postgres.env` **on the server** (section 3) | the containers |
 
@@ -217,6 +231,16 @@ It does these things:
 
 Then add `https://<name>/auth/google/callback` to the OAuth client's redirect URIs in Google Cloud Console, so Google sign-in works.
 
+The "Continue with Google" button shows on the login page only when the API has all three of these, in `/etc/ihub/api.env`:
+
+| Setting | Set by |
+|---|---|
+| `IHUB_GOOGLE_CLIENT_ID` | you, from the OAuth client in Google Cloud Console |
+| `IHUB_GOOGLE_CLIENT_SECRET` | you, from the same OAuth client |
+| `IHUB_PUBLIC_URL` | `ihub-cert issue`, above (Google refuses plain `http://` redirect addresses other than localhost) |
+
+Adding the redirect address in Google Cloud Console is not enough on its own. If the button is missing, the API's log says which setting is: `docker compose logs api | grep "Google sign-in is off"`.
+
 - `sudo ihub-cert status` shows the name and the expiry date.
 - `sudo ihub-cert renew` renews by hand.
 - A server that had `install.sh` run before this change gets the command with:
@@ -236,6 +260,7 @@ The staff roster and the anonymised student extracts are personal data. They are
 |---|---|
 | staff roster | `/var/lib/ihub/private/staff_roster.csv` |
 | student extracts | `/var/lib/ihub/private/students/*.xlsx` |
+| Moodle activity logs | `/var/lib/ihub/private/learning/*.csv` ([ADR-036](decisions/ADR-036-learning-analytics-from-moodle-logs.md)) |
 
 Nothing automatic touches this folder: deploys, rollbacks, the data refresh and the backup leave it exactly as it is, and CI proves it on every change (`tests/vm/stack_test.sh`, check 8). Never put these files under `/opt/ihub`: the deploy and the installer replace what is there.
 

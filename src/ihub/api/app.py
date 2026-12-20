@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ihub.api.explore_routes import build_explore_router
+from ihub.api.learning import build_learning_router
 from ihub.api.members import build_members_router
 from ihub.api.routes import build_router
 from ihub.api.students import build_students_router
@@ -22,6 +23,7 @@ from ihub.auth.errors import AuthError
 from ihub.auth.factory import build_auth_service
 from ihub.auth.rbac import Permission
 from ihub.auth.service import AuthService
+from ihub.learning.source import folder_from_settings as learning_folder_from_settings
 from ihub.mail.transport import MailDeliveryError
 from ihub.mart.research import MartUnavailableError
 from ihub.reporting.api import ReportingProvider, build_reporting_router
@@ -213,6 +215,12 @@ def create_app(
         build_students_router(
             student_records or folder_from_settings(),
             read=[Depends(require(Permission.STUDENTS_READ))] if guarded else [],
+        )
+    )
+    app.include_router(
+        build_learning_router(
+            learning_folder_from_settings(),  # the private folder at IHUB_LEARNING_LOGS_DIR
+            read=[Depends(require(Permission.LEARNING_READ))] if guarded else [],
         )
     )
     app.include_router(build_workspace_router())
