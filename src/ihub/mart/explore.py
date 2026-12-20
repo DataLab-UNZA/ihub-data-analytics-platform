@@ -7,6 +7,13 @@ parameter, so a query spec cannot inject SQL. Invalid specs raise ValueError (a 
 
 Individual authors are deliberately not a group-by column: CLAUDE.md rules out individual
 staff rankings.
+
+Datasets come from more than the research mart (ADR-037). The research datasets below read the
+mart file; other modules (student records, Moodle activity) :func:`register` datasets whose
+``source`` names an in-memory table set, which the API passes in as a :data:`Connector`. Their
+SQL is still written only in trusted catalogue code. A ``sensitive`` dataset is about people:
+it allows only its named measures, never raw rows, and every group with fewer than
+:data:`MIN_PEOPLE` people has its measures hidden (shares need :data:`MIN_PEOPLE_FOR_SHARE`).
 """
 
 from __future__ import annotations
@@ -27,6 +34,12 @@ ColumnType = Literal["string", "number", "boolean", "year"]
 MAX_ROWS = 10_000
 SAMPLE_ROWS = 100
 VALUES_LIMIT = 100
+MIN_PEOPLE = 5
+"""Groups of a sensitive dataset with fewer people than this have their measures hidden."""
+MIN_PEOPLE_FOR_SHARE = 10
+"""Shares and averages of a sensitive dataset need at least this many people in the group."""
+MART: Final = "mart"
+"""The ``source`` of the research datasets: the DuckDB mart file."""
 
 
 @dataclass(frozen=True)
@@ -67,6 +80,16 @@ class Dataset:
     time_column: str = "year"  # "" when the rows have no year (the year range is then refused)
     #: Names of the temporary tables (:data:`TEMP_TABLES`) the dataset joins; the API fills them.
     tables: tuple[LiteralString, ...] = ()
+    #: The module the dataset belongs to (``research``, ``students``, ``learning``...).
+    module: str = "research"
+    #: The permission (``ihub.auth.rbac.Permission`` value) needed to query it.
+    permission: str = "research:read"
+    #: Where its rows live: :data:`MART`, or the name of a :data:`Connector` the API passes.
+    source: str = MART
+    #: About people: named measures only, no raw rows, small groups hidden.
+    sensitive: bool = False
+    #: For a sensitive dataset, the metric that counts the people in a group.
+    people_metric: str = ""
 
     def column(self, name: str) -> Column:
         """The column called ``name``; ``ValueError`` (a 400) for any other name."""
@@ -617,12 +640,36 @@ class QueryResult:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+REGISTERED: dict[str, Dataset] = {}
+"""Datasets other modules add with :func:`register` (student records, Moodle activity)."""
+
+Connector = Callable[[], duckdb.DuckDBPyConnection | None]
+"""Returns the (cached, read-only, in-memory) connection of a source, or None without data."""
+
+
+def register(*datasets: Dataset) -> None:
+    """Add datasets from another module; their ``source`` must not be the mart."""
+    for item in datasets:
+        if item.name in DATASETS:
+            raise ValueError(f"Dataset name '{item.name}' is taken by a research dataset.")
+        if item.source == MART:
+            raise ValueError(f"Dataset '{item.name}' needs its own source, not the mart.")
+        if item.sensitive and item.people_metric not in {m.name for m in item.metrics}:
+            raise ValueError(f"Sensitive dataset '{item.name}' needs a people metric.")
+        REGISTERED[item.name] = item
+
+
+def all_datasets() -> list[Dataset]:
+    """Every dataset: the research ones first, then the registered ones, in order."""
+    return [*DATASETS.values(), *REGISTERED.values()]
+
+
 def dataset(name: str) -> Dataset:
     """The dataset called ``name``; ``ValueError`` (a 400) for any other name."""
-    try:
-        return DATASETS[name]
-    except KeyError:
-        raise ValueError(f"Unknown dataset '{name}'.") from None
+    found = DATASETS.get(name) or REGISTERED.get(name)
+    if found is None:
+        raise ValueError(f"Unknown dataset '{name}'.")
+    return found
 
 
 _TRUE = frozenset({"true", "1", "yes"})
@@ -651,6 +698,8 @@ def _coerce(column: Column, value: object) -> int | float | bool | str:
 def _metric_sql(ds: Dataset, spec: MetricSpec) -> tuple[LiteralString, str, str]:
     """(SQL expression, label, format) for a named or ad-hoc metric."""
     if isinstance(spec, AdhocMetric):
+        if ds.sensitive:
+            raise ValueError(f"The {ds.label} dataset allows only its listed measures.")
         aggregate = spec.aggregate.upper()
         if aggregate not in AGGREGATES:
             raise ValueError(f"Unknown aggregate '{spec.aggregate}'.")
@@ -780,6 +829,8 @@ def build_query(spec: QuerySpec) -> tuple[LiteralString, list[Any], list[ResultC
     ds = dataset(spec.dataset)
     if not spec.metrics and not spec.groupby:
         raise ValueError("Choose at least one metric or group-by column.")
+    if ds.sensitive and not spec.metrics:
+        raise ValueError(f"The {ds.label} dataset needs at least one measure.")
     if not 1 <= spec.row_limit <= MAX_ROWS:
         raise ValueError(f"The row limit must be between 1 and {MAX_ROWS:,}.")
     chosen = _selection(ds, spec)
@@ -822,9 +873,23 @@ TRANSFORMS = {
 
 @contextmanager
 def _session(
-    db_path: Path, ds: Dataset, tables: TablesProvider | None
+    db_path: Path,
+    ds: Dataset,
+    tables: TablesProvider | None,
+    connectors: Mapping[str, Connector] | None = None,
 ) -> Iterator[duckdb.DuckDBPyConnection]:
     """A read-only connection with the temporary tables the dataset joins."""
+    if ds.source != MART:
+        connector = (connectors or {}).get(ds.source)
+        base = connector() if connector else None
+        if base is None:
+            raise ValueError(f"No data is loaded for {ds.label} yet.")
+        cursor = base.cursor()  # its own cursor: safe alongside other requests
+        try:
+            yield cursor
+        finally:
+            cursor.close()
+        return
     with connect(db_path) as con:
         if ds.tables:
             if tables is None:
@@ -904,34 +969,91 @@ def _apply_transform(result: QueryResult, spec: QuerySpec, transform: str | None
     return replace(result, columns=columns, rows=changed, row_count=len(changed))
 
 
-def run_query(db_path: Path, spec: QuerySpec, tables: TablesProvider | None = None) -> QueryResult:
-    """Run a spec read-only and apply its transform; ``truncated`` past the row limit."""
+def _suppress(
+    rows: list[list[Any]], columns: list[ResultColumn]
+) -> tuple[list[list[Any]], list[ResultColumn], int]:
+    """Hide the measures of small groups, using the people count added as the last column.
+
+    Fewer than :data:`MIN_PEOPLE` people: every measure is hidden. Fewer than
+    :data:`MIN_PEOPLE_FOR_SHARE`: shares and averages are hidden. Returns the rows without
+    the people column, the columns, and how many groups had something hidden.
+    """
+    kept = columns[:-1]
+    hidden = 0
+    out: list[list[Any]] = []
+    for row in rows:
+        people = row[-1] or 0
+        values = list(row[:-1])
+        changed = False
+        for index, column in enumerate(kept):
+            if not column.is_metric or values[index] is None:
+                continue
+            small = people < MIN_PEOPLE or (
+                column.format != "number" and people < MIN_PEOPLE_FOR_SHARE
+            )
+            if small:
+                values[index] = None
+                changed = True
+        hidden += changed
+        out.append(values)
+    return out, kept, hidden
+
+
+def run_query(
+    db_path: Path,
+    spec: QuerySpec,
+    tables: TablesProvider | None = None,
+    connectors: Mapping[str, Connector] | None = None,
+) -> QueryResult:
+    """Run a spec read-only and apply its transform; ``truncated`` past the row limit.
+
+    For a sensitive dataset the people count is computed with the query and small groups
+    have their measures hidden (``extra["suppressed"]`` says how many) before any transform.
+    """
     ds = dataset(spec.dataset)
     transform = _check_transform(spec)
     # A Pareto share needs every group, so the limit is applied after it is computed.
     run_spec = replace(spec, row_limit=MAX_ROWS) if transform == "cumulative_share" else spec
+    if ds.sensitive:
+        if not spec.metrics:
+            raise ValueError(f"The {ds.label} dataset needs at least one measure.")
+        run_spec = replace(run_spec, metrics=[*run_spec.metrics, ds.people_metric])
     sql, params, columns = build_query(run_spec)
     started = time.perf_counter()
-    with _session(db_path, ds, tables) as con:
+    with _session(db_path, ds, tables, connectors) as con:
         rows = con.execute(sql, params).fetchall()
     duration = (time.perf_counter() - started) * 1000
     truncated = len(rows) > run_spec.row_limit
-    rows = rows[: run_spec.row_limit]
+    plain = [[_plain(value) for value in row] for row in rows[: run_spec.row_limit]]
+    extra: dict[str, Any] = {}
+    if ds.sensitive:
+        plain, columns, extra["suppressed"] = _suppress(plain, columns)
     result = QueryResult(
         columns=columns,
-        rows=[[_plain(value) for value in row] for row in rows],
+        rows=plain,
         sql=sql,
         params=params,
-        row_count=len(rows),
+        row_count=len(plain),
         duration_ms=round(duration, 1),
         truncated=truncated,
+        extra=extra,
     )
     return _apply_transform(result, spec, transform)
 
 
-def samples(db_path: Path, spec: QuerySpec, tables: TablesProvider | None = None) -> QueryResult:
-    """Raw rows of the dataset (every column) under the spec's filters, like Superset's samples."""
+def samples(
+    db_path: Path,
+    spec: QuerySpec,
+    tables: TablesProvider | None = None,
+    connectors: Mapping[str, Connector] | None = None,
+) -> QueryResult:
+    """Raw rows of the dataset (every column) under the spec's filters, like Superset's samples.
+
+    Refused for a sensitive dataset: its rows are about people.
+    """
     ds = dataset(spec.dataset)
+    if ds.sensitive:
+        raise ValueError(f"The {ds.label} dataset does not show individual rows.")
     clauses, params = _where(ds, spec)
     where = compose(" WHERE {conditions}", conditions=" AND ".join(clauses)) if clauses else ""
     sql = compose(
@@ -941,7 +1063,7 @@ def samples(db_path: Path, spec: QuerySpec, tables: TablesProvider | None = None
         where=where,
     )
     started = time.perf_counter()
-    with _session(db_path, ds, tables) as con:
+    with _session(db_path, ds, tables, connectors) as con:
         rows = con.execute(sql, [*params, SAMPLE_ROWS]).fetchall()
     return QueryResult(
         columns=[
@@ -962,8 +1084,13 @@ def column_values(
     column_name: str,
     search: str = "",
     tables: TablesProvider | None = None,
+    *,
+    connectors: Mapping[str, Connector] | None = None,
 ) -> list[Any]:
-    """The most common values of a column (for filter pickers), optionally matching a search."""
+    """The most common values of a column (for filter pickers), optionally matching a search.
+
+    A sensitive dataset lists only values shared by at least :data:`MIN_PEOPLE` people.
+    """
     ds = dataset(dataset_name)
     column = ds.column(column_name)
     params: list[Any] = []
@@ -971,13 +1098,21 @@ def column_values(
     if search:
         where += f" AND CAST({column.expr} AS VARCHAR) ILIKE ? ESCAPE '\\'"
         params.append(_contains(search))
+    having: LiteralString = ""
+    if ds.sensitive:
+        having = compose(
+            " HAVING {people} >= {least}",
+            people=ds.metric(ds.people_metric).expr,
+            least=number(MIN_PEOPLE),
+        )
     sql = compose(
         "SELECT {column} AS value FROM {source}{where} "
-        "GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT ?",
+        "GROUP BY 1{having} ORDER BY COUNT(*) DESC, 1 LIMIT ?",
         column=column.expr,
         source=ds.from_sql,
         where=where,
+        having=having,
     )
-    with _session(db_path, ds, tables) as con:
+    with _session(db_path, ds, tables, connectors) as con:
         rows = con.execute(sql, [*params, VALUES_LIMIT]).fetchall()
     return [_plain(row[0]) for row in rows]

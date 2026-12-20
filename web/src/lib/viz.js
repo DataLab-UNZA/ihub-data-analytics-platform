@@ -319,6 +319,18 @@ function sunburstChart(result) {
  * @param {object} result The query result.
  * @param {object} options Customise options.
  */
+const WEEKDAY_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/**
+ * The order of a heatmap axis: days of the week in calendar order, numbers (such as hours) in
+ * numeric order; otherwise alphabetical when `sortText`, else as the rows give them.
+ */
+export function axisOrder(values, sortText) {
+  if (values.every((v) => WEEKDAY_ORDER.includes(v))) return [...values].sort((a, b) => WEEKDAY_ORDER.indexOf(a) - WEEKDAY_ORDER.indexOf(b));
+  if (values.every((v) => v !== '' && Number.isFinite(Number(v)))) return [...values].sort((a, b) => Number(a) - Number(b));
+  return sortText ? [...values].sort() : values;
+}
+
 export function suggestedHeight(viz, result, options = {}) {
   const rows = result?.row_count ?? 0;
   const { dims } = splitColumns(result);
@@ -383,8 +395,8 @@ export function buildOption(viz, result, options = {}) {
       };
     case 'heatmap': {
       const [x, y] = dims;
-      const xs = [...new Set(result.rows.map((r) => label(r[x.index])))].sort();
-      const ys = [...new Set(result.rows.map((r) => label(r[y.index])))];
+      const xs = axisOrder([...new Set(result.rows.map((r) => label(r[x.index])))], true);
+      const ys = axisOrder([...new Set(result.rows.map((r) => label(r[y.index])))], false);
       const values = result.rows.map((r) => r[metric.index] ?? 0);
       return {
         tooltip: { valueFormatter: (v) => formatValue(v, metric.format, { full: true }) },

@@ -72,8 +72,9 @@ export function ResultTable({ result, height, pageSize = 50, size = 'small' }) {
  * @param {string} viz      A key from VIZ_TYPES.
  * @param {object} result   The /api/explore/query result.
  * @param {object} options  Customise options (legend, values, stacked...).
+ * @param {(params: object) => void} [onClick] Called when a bar, slice or point is clicked.
  */
-export default function ChartView({ viz, result, options, height = 400 }) {
+export default function ChartView({ viz, result, options, height = 400, onClick }) {
   if (!result) {
     return <Empty description="Run the query to see the chart" image={Empty.PRESENTED_IMAGE_SIMPLE} />;
   }
@@ -86,5 +87,5 @@ export default function ChartView({ viz, result, options, height = 400 }) {
   }
   if (viz === 'table') return <ResultTable result={result} height={height - 56} />;
   if (viz === 'big_number') return <BigNumber result={result} options={options} />;
-  return <EChart option={buildOption(viz, result, options)} height={height} ariaLabel={`${viz} chart`} />;
+  return <EChart option={buildOption(viz, result, options)} height={height} ariaLabel={`${viz} chart`} onClick={onClick} />;
 }

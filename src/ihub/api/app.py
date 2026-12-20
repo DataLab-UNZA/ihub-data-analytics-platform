@@ -18,11 +18,19 @@ from ihub.api.members import build_members_router
 from ihub.api.routes import build_router
 from ihub.api.students import build_students_router
 from ihub.api.units import UnitScope
-from ihub.auth.api import AuthServiceProvider, build_admin_router, build_auth_router, require
+from ihub.auth.api import (
+    AuthServiceProvider,
+    build_admin_router,
+    build_auth_router,
+    data_access,
+    require,
+)
 from ihub.auth.errors import AuthError
 from ihub.auth.factory import build_auth_service
 from ihub.auth.rbac import Permission
 from ihub.auth.service import AuthService
+from ihub.learning import explore as learning_explore
+from ihub.learning.explore import LearningTables
 from ihub.learning.source import folder_from_settings as learning_folder_from_settings
 from ihub.mail.transport import MailDeliveryError
 from ihub.mart.research import MartUnavailableError
@@ -34,6 +42,8 @@ from ihub.security.policies import EXPORT, QUERY, RateGuardProvider, rate_limit
 from ihub.settings import get_settings
 from ihub.staff.sources import RosterProvider, choose_roster
 from ihub.storage import workspace_store
+from ihub.students import explore as student_explore
+from ihub.students.explore import StudentTables
 from ihub.students.source import StudentRecordsProvider, folder_from_settings
 from ihub.workspace.api import WorkspaceProvider, build_workspace_router
 from ihub.workspace.service import WorkspaceService
@@ -119,6 +129,8 @@ def create_app(
     the database (``marts.dim_staff``, ADR-017), else None;
     ``student_records`` returns the student records source (the private extracts folder at
     ``IHUB_STUDENT_RECORDS_DIR`` by default, ADR-022);
+    the Moodle logs come from the private folder at ``IHUB_LEARNING_LOGS_DIR`` (ADR-036); both
+    also feed the chart builder (ADR-037);
     ``rate_guard`` returns the guard that applies the app's rate limits (built from settings
     by default, ADR-030).
     """
@@ -178,6 +190,8 @@ def create_app(
     export_limit = Depends(rate_limit(*EXPORT))
     query_limit = Depends(rate_limit(*QUERY))
     database = database_path or (lambda: get_settings().ihub_duckdb_path)
+    students = student_records or folder_from_settings()
+    learning = learning_folder_from_settings()
     roster_path = staff_roster or (
         lambda: choose_roster(get_settings().ihub_staff_roster_path, database())
     )
@@ -209,17 +223,22 @@ def create_app(
             ],
             query=[query_limit],
             unit_tables=UnitScope(database, roster_path).chart_tables,
+            connectors={
+                student_explore.SOURCE: StudentTables(students),
+                learning_explore.SOURCE: LearningTables(learning),
+            },
+            access=data_access if guarded else None,
         )
     )
     app.include_router(
         build_students_router(
-            student_records or folder_from_settings(),
+            students,
             read=[Depends(require(Permission.STUDENTS_READ))] if guarded else [],
         )
     )
     app.include_router(
         build_learning_router(
-            learning_folder_from_settings(),  # the private folder at IHUB_LEARNING_LOGS_DIR
+            learning,
             read=[Depends(require(Permission.LEARNING_READ))] if guarded else [],
         )
     )

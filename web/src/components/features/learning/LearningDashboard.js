@@ -1,7 +1,10 @@
 'use client';
 
 import Link from 'next/link';
+import { useCallback } from 'react';
 import ChartView from '@/components/charts/ChartView';
+import ChartActions from '@/components/features/charts/ChartActions';
+import useDrill from '@/components/features/charts/useDrill';
 import Alert from '@/components/ui/Alert';
 import Button from '@/components/ui/Button';
 import Card, { CardHeader } from '@/components/ui/Card';
@@ -9,6 +12,7 @@ import { SelectLink } from '@/components/ui/Form';
 import Grid from '@/components/ui/Grid';
 import KpiGrid from '@/components/ui/Kpi';
 import { formatNumber, formatShare } from '@/lib/format';
+import { LEARNING_CHARTS, LEARNING_DRILL, withPageFilters } from '@/config/page-charts';
 import { DEFAULT_OPTIONS } from '@/lib/viz';
 
 /** Charts drawn across the full width, because they have many categories or weeks. */
@@ -68,8 +72,17 @@ function Insights({ insights }) {
   );
 }
 
-function LearningChart({ chart, height = 340 }) {
+/** A course's code from its label in a chart (the label is the course title, which starts with the code). */
+function courseCode(courses, label) {
+  const found = courses.find((c) => label === c.code || label === c.title || label.toUpperCase().startsWith(c.code.toUpperCase()));
+  return found?.code ?? null;
+}
+
+function LearningChart({ chart, height = 340, courses, query }) {
   const hidden = chart.result.suppressed;
+  const resolve = useCallback((param, label) => (param === 'course' ? courseCode(courses, label) : label), [courses]);
+  const onClick = useDrill(chart.result, query.course ? {} : LEARNING_DRILL, resolve);
+  const preset = LEARNING_CHARTS[chart.id];
   return (
     <Card className="dash-chart" aria-labelledby={`learning-${chart.id}`}>
       <header className="card__head">
@@ -81,13 +94,20 @@ function LearningChart({ chart, height = 340 }) {
         </h3>
         <p className="card__sub">{chart.question}</p>
       </header>
-      <ChartView viz={chart.viz} result={chart.result} options={{ ...DEFAULT_OPTIONS, ...chart.options }} height={height} />
+      <ChartView viz={chart.viz} result={chart.result} options={{ ...DEFAULT_OPTIONS, ...chart.options }} height={height} onClick={onClick} />
+      {onClick && <p className="text-muted text-small">Click a course to see the whole page for that course.</p>}
       {hidden > 0 && (
         <p className="text-muted text-small">
           {hidden === 1 ? 'One group has' : `${hidden} groups have`} fewer than 5 learners and {hidden === 1 ? 'is' : 'are'}{' '}
           not shown.
         </p>
       )}
+      <ChartActions
+        result={chart.result}
+        title={chart.title}
+        viz={preset?.viz}
+        spec={preset ? withPageFilters(preset, { course: query.course }) : undefined}
+      />
     </Card>
   );
 }
@@ -141,24 +161,24 @@ export default function LearningDashboard({ data, query }) {
 
       <Grid variant="main-aside" className="mb-24">
         <Insights insights={data.insights} />
-        {beside && <LearningChart chart={beside} height={380} />}
+        {beside && <LearningChart chart={beside} courses={data.options.courses} query={query} height={380} />}
       </Grid>
 
       {wide.slice(0, 1).map((chart) => (
         <div className="mb-24" key={chart.id}>
-          <LearningChart chart={chart} height={HEIGHTS[chart.id]} />
+          <LearningChart chart={chart} courses={data.options.courses} query={query} height={HEIGHTS[chart.id]} />
         </div>
       ))}
 
       <Grid variant="halves" className="mb-24">
         {paired.map((chart) => (
-          <LearningChart key={chart.id} chart={chart} height={HEIGHTS[chart.id]} />
+          <LearningChart key={chart.id} chart={chart} courses={data.options.courses} query={query} height={HEIGHTS[chart.id]} />
         ))}
       </Grid>
 
       {wide.slice(1).map((chart) => (
         <div className="mb-24" key={chart.id}>
-          <LearningChart chart={chart} height={HEIGHTS[chart.id]} />
+          <LearningChart chart={chart} courses={data.options.courses} query={query} height={HEIGHTS[chart.id]} />
         </div>
       ))}
 
