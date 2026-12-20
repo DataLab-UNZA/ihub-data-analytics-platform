@@ -43,6 +43,21 @@ def _read_only(call: ast.Call) -> bool:
     )
 
 
+def _in_memory_locked_down(call: ast.Call) -> bool:
+    """``duckdb.connect(":memory:", config=...LOCKED_DOWN...)``: no file, no file access.
+
+    DuckDB cannot open an in-memory database read-only; the student and Moodle tables of the
+    chart builder (ADR-037) are loaded into one, with every setting that reaches files or the
+    network switched off and locked (checked by the test below).
+    """
+    first = call.args[0] if call.args else None
+    in_memory = isinstance(first, ast.Constant) and first.value == ":memory:"
+    locked = any(
+        kw.arg == "config" and "LOCKED_DOWN" in ast.unparse(kw.value) for kw in call.keywords
+    )
+    return in_memory and locked
+
+
 def test_every_duckdb_connection_in_the_app_is_read_only() -> None:
     found = 0
     for path in sorted(SRC.rglob("*.py")):
@@ -50,8 +65,31 @@ def test_every_duckdb_connection_in_the_app_is_read_only() -> None:
         for call in _connect_calls(path):
             found += 1
             if relative not in WRITERS:
-                assert _read_only(call), f"{relative}:{call.lineno} opens DuckDB for writing"
+                assert _read_only(call) or _in_memory_locked_down(call), (
+                    f"{relative}:{call.lineno} opens DuckDB for writing"
+                )
     assert found >= len(WRITERS) + 1
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "COPY (SELECT 1) TO '{dir}/leak.csv'",
+        "SELECT * FROM read_csv('{dir}/secret.csv')",
+        "ATTACH '{dir}/other.duckdb'",
+        "SET enable_external_access = true",
+        "INSTALL httpfs",
+    ],
+)
+def test_the_in_memory_tables_cannot_reach_files(tmp_path: Path, statement: str) -> None:
+    from ihub.mart.memory_tables import Table, build_database
+
+    (tmp_path / "secret.csv").write_text("a\n1\n")
+    con = build_database([Table("t", (("a", "INTEGER"),), [(1,)])])
+    with pytest.raises(duckdb.Error):
+        con.execute(statement.format(dir=tmp_path))
+    assert not (tmp_path / "leak.csv").exists()
+    assert not (tmp_path / "other.duckdb").exists()
 
 
 def test_the_api_never_imports_the_pipeline_loaders() -> None:

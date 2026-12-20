@@ -88,6 +88,48 @@ def require(permission: Permission) -> Callable[..., Principal]:
     return dependency
 
 
+class DataAccess:
+    """What the caller may read, checked per dataset rather than per route (ADR-037).
+
+    Explore serves datasets from several modules under one set of routes; each dataset names
+    the permission it needs, and the route asks this object. ``None`` for the principal means
+    sign-in is off (development), where everything is allowed.
+    """
+
+    def __init__(
+        self, service: AuthService | None = None, principal: Principal | None = None
+    ) -> None:
+        self._service = service
+        self._principal = principal
+
+    def allows(self, permission: str) -> bool:
+        """Whether the caller may read data guarded by ``permission`` (second step included)."""
+        if self._service is None or self._principal is None:
+            return True
+        granted = Permission(permission)
+        if not self._principal.role_grants(granted):
+            return False
+        return not self._service.needs_second_factor(self._principal, granted)
+
+    def check(self, permission: str) -> None:
+        """Raise the same 403 as :func:`require` when the caller may not read the data."""
+        if self._service is None or self._principal is None:
+            return
+        granted = Permission(permission)
+        if not self._principal.role_grants(granted):
+            raise PermissionDeniedError("Your role does not allow this.", reason=granted.value)
+        _check_second_factor(self._service, self._principal, granted)
+
+
+OPEN_ACCESS = DataAccess()
+"""Everything allowed: used when sign-in is off."""
+
+
+def data_access(service: AuthServiceDep, principal: PrincipalDep) -> DataAccess:
+    """A dependency giving the caller's :class:`DataAccess`."""
+    return DataAccess(service, principal)
+
+
 # The OAuth 2 token type of every access token the API issues (RFC 6750).
 BEARER = "bearer"
 SECOND_FACTOR_REASON = "second_factor_required"

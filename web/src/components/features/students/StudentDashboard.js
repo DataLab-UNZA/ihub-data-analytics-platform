@@ -2,6 +2,9 @@
 
 import Link from 'next/link';
 import ChartView from '@/components/charts/ChartView';
+import ChartActions from '@/components/features/charts/ChartActions';
+import useDrill from '@/components/features/charts/useDrill';
+import { STUDENT_CHARTS, STUDENT_DRILL, withPageFilters } from '@/config/page-charts';
 import Alert from '@/components/ui/Alert';
 import Button from '@/components/ui/Button';
 import Card, { CardHeader } from '@/components/ui/Card';
@@ -71,8 +74,12 @@ function Insights({ insights }) {
   );
 }
 
-function StudentChart({ chart, height = 340 }) {
+function StudentChart({ chart, height = 340, query }) {
   const hidden = chart.result.suppressed;
+  // Drill only into what the page is not already narrowed to.
+  const drill = Object.fromEntries(Object.entries(STUDENT_DRILL).filter(([, param]) => !query[param]));
+  const onClick = useDrill(chart.result, drill);
+  const preset = STUDENT_CHARTS[chart.id];
   return (
     <Card className="dash-chart" aria-labelledby={`student-${chart.id}`}>
       <header className="card__head">
@@ -84,13 +91,20 @@ function StudentChart({ chart, height = 340 }) {
         </h3>
         <p className="card__sub">{chart.question}</p>
       </header>
-      <ChartView viz={chart.viz} result={chart.result} options={{ ...DEFAULT_OPTIONS, ...chart.options }} height={height} />
+      <ChartView viz={chart.viz} result={chart.result} options={{ ...DEFAULT_OPTIONS, ...chart.options }} height={height} onClick={onClick} />
+      {onClick && <p className="text-muted text-small">Click a bar or slice to see the whole page for it.</p>}
       {hidden > 0 && (
         <p className="text-muted text-small">
           {hidden === 1 ? 'One group has' : `${hidden} groups have`} fewer than 5 students and {hidden === 1 ? 'is' : 'are'}{' '}
           not shown.
         </p>
       )}
+      <ChartActions
+        result={chart.result}
+        title={chart.title}
+        viz={preset?.viz}
+        spec={preset ? withPageFilters(preset, { school: query.school, level: query.level }) : undefined}
+      />
     </Card>
   );
 }
@@ -146,24 +160,24 @@ export default function StudentDashboard({ data, query }) {
 
       <Grid variant="main-aside" className="mb-24">
         <Insights insights={data.insights} />
-        {beside && <StudentChart chart={beside} height={380} />}
+        {beside && <StudentChart chart={beside} query={query} height={380} />}
       </Grid>
 
       {wide.slice(0, 1).map((chart) => (
         <div className="mb-24" key={chart.id}>
-          <StudentChart chart={chart} height={HEIGHTS[chart.id]} />
+          <StudentChart chart={chart} query={query} height={HEIGHTS[chart.id]} />
         </div>
       ))}
 
       <Grid variant="halves" className="mb-24">
         {paired.map((chart) => (
-          <StudentChart key={chart.id} chart={chart} />
+          <StudentChart key={chart.id} chart={chart} query={query} />
         ))}
       </Grid>
 
       {wide.slice(1).map((chart) => (
         <div className="mb-24" key={chart.id}>
-          <StudentChart chart={chart} height={HEIGHTS[chart.id]} />
+          <StudentChart chart={chart} query={query} height={HEIGHTS[chart.id]} />
         </div>
       ))}
 

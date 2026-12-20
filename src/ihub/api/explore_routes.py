@@ -2,6 +2,8 @@
 
 Thin controllers: each route validates its body with pydantic and calls ``ihub.mart``.
 Reading needs ``research:read``; downloading CSV needs ``research:export`` (ADR-010).
+Datasets from other modules (student records, Moodle activity) also need their own
+permission, checked per request through :class:`ihub.auth.api.DataAccess` (ADR-037).
 """
 
 from __future__ import annotations
@@ -13,11 +15,22 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+import ihub.learning.explore
+import ihub.students.explore  # noqa: F401 - registers the student dataset with Explore
+from ihub.auth.api import OPEN_ACCESS, DataAccess
 from ihub.mart import explore, explore_guides
+
+#: The modules Explore can draw from, in display order: key -> (label, where the data comes from).
+MODULES: dict[str, tuple[str, str]] = {
+    "research": ("Research", "OpenAlex, ORCID, the repository and UNZA journals"),
+    "students": ("Students", "The anonymised student records extract"),
+    "learning": ("Learning (Moodle)", "Moodle course activity logs"),
+}
+_ = ihub.learning.explore  # registers the Moodle dataset with Explore
 
 Aggregate = Literal["COUNT", "COUNT_DISTINCT", "SUM", "AVG", "MIN", "MAX"]
 Operator = Literal[
@@ -77,7 +90,62 @@ def _result(result: explore.QueryResult) -> dict[str, Any]:
         "duration_ms": result.duration_ms,
         "sql": result.sql,
         "params": [str(p) if not isinstance(p, int | float | bool) else p for p in result.params],
+        "suppressed": result.extra.get("suppressed", 0),
     }
+
+
+def _describe(ds: explore.Dataset) -> dict[str, Any]:
+    return {
+        "name": ds.name,
+        "label": ds.label,
+        "description": ds.description,
+        "time_column": ds.time_column,
+        "module": ds.module,
+        "sensitive": ds.sensitive,
+        "columns": [
+            {k: v for k, v in asdict(column).items() if k != "expr"} for column in ds.columns
+        ],
+        "metrics": [
+            {k: v for k, v in asdict(metric).items() if k != "expr"} for metric in ds.metrics
+        ],
+    }
+
+
+def _has_data(ds: explore.Dataset, sources: dict[str, explore.Connector]) -> bool:
+    """Whether a dataset has rows to query (the mart always; a module once its data is loaded)."""
+    if ds.source == explore.MART:
+        return True
+    connector = sources.get(ds.source)
+    return connector is not None and connector() is not None
+
+
+def _allowed(name: str, who: DataAccess) -> explore.Dataset:
+    """The dataset, after checking the caller may read it (400 unknown, 403 not allowed)."""
+    ds = explore.dataset(name)
+    who.check(ds.permission)
+    return ds
+
+
+def _modules(who: DataAccess, sources: dict[str, explore.Connector]) -> list[dict[str, Any]]:
+    """Each module with datasets: whether this caller may open it and whether it has data."""
+    found = explore.all_datasets()
+    out: list[dict[str, Any]] = []
+    for key, (label, origin) in MODULES.items():
+        members = [ds for ds in found if ds.module == key]
+        if not members:
+            continue
+        open_ = all(who.allows(ds.permission) for ds in members)
+        out.append(
+            {
+                "key": key,
+                "label": label,
+                "source": origin,
+                "allowed": open_,
+                "available": open_ and all(_has_data(ds, sources) for ds in members),
+                "datasets": [ds.name for ds in members],
+            }
+        )
+    return out
 
 
 def build_explore_router(
@@ -87,14 +155,20 @@ def build_explore_router(
     export: Sequence[Any] = (),
     query: Sequence[Any] = (),
     unit_tables: explore.TablesProvider | None = None,
+    connectors: dict[str, explore.Connector] | None = None,
+    access: Callable[..., DataAccess] | None = None,
 ) -> APIRouter:
     """Create the router.
 
     ``read`` guards every route, ``export`` the CSV download and ``query`` the routes that
     run a query (the app passes the rate limits there, ADR-030). ``unit_tables`` fills the
-    school datasets (``explore.TEMP_TABLES``).
+    school datasets (``explore.TEMP_TABLES``). ``connectors`` give the in-memory data of the
+    other modules by source name, and ``access`` the caller's per-dataset permissions
+    (everything is allowed without it, as when sign-in is off).
     """
     router = APIRouter(prefix="/api/explore", tags=["explore"], dependencies=list(read))
+    sources = connectors or {}
+    caller = Depends(access or (lambda: OPEN_ACCESS))
 
     @router.get("/guides")
     def guides() -> list[dict[str, Any]]:
@@ -102,49 +176,45 @@ def build_explore_router(
         return explore_guides.catalogue()
 
     @router.get("/datasets")
-    def datasets() -> list[dict[str, Any]]:
-        """Every dataset with its columns and metrics (the left panel of Explore)."""
-        return [
-            {
-                "name": ds.name,
-                "label": ds.label,
-                "description": ds.description,
-                "time_column": ds.time_column,
-                "columns": [
-                    {k: v for k, v in asdict(column).items() if k != "expr"}
-                    for column in ds.columns
-                ],
-                "metrics": [
-                    {k: v for k, v in asdict(metric).items() if k != "expr"}
-                    for metric in ds.metrics
-                ],
-            }
-            for ds in explore.DATASETS.values()
-        ]
+    def datasets(who: DataAccess = caller) -> list[dict[str, Any]]:
+        """The datasets this caller may read, with columns and metrics (research first)."""
+        return [_describe(ds) for ds in explore.all_datasets() if who.allows(ds.permission)]
+
+    @router.get("/modules")
+    def modules(who: DataAccess = caller) -> list[dict[str, Any]]:
+        """The modules of "Build your own chart": open to this caller, with data or not."""
+        return _modules(who, sources)
 
     @router.get("/datasets/{name}/values/{column}")
     def values(
         name: str,
         column: str,
         q: Annotated[str, Query(max_length=100)] = "",
+        who: DataAccess = caller,
     ) -> list[Any]:
         """The most common values of a column, for filter pickers."""
-        return explore.column_values(database_path(), name, column, q, unit_tables)
+        _allowed(name, who)
+        return explore.column_values(
+            database_path(), name, column, q, unit_tables, connectors=sources
+        )
 
     @router.post("/query", dependencies=list(query))
-    def run_query(body: QueryIn) -> dict[str, Any]:
+    def run_query(body: QueryIn, who: DataAccess = caller) -> dict[str, Any]:
         """Run a chart query: metrics by group-by columns under filters."""
-        return _result(explore.run_query(database_path(), body.spec(), unit_tables))
+        _allowed(body.dataset, who)
+        return _result(explore.run_query(database_path(), body.spec(), unit_tables, sources))
 
     @router.post("/samples", dependencies=list(query))
-    def samples(body: QueryIn) -> dict[str, Any]:
-        """Up to 100 raw rows of the dataset under the same filters."""
-        return _result(explore.samples(database_path(), body.spec(), unit_tables))
+    def samples(body: QueryIn, who: DataAccess = caller) -> dict[str, Any]:
+        """Up to 100 raw rows of the dataset under the same filters (not for people data)."""
+        _allowed(body.dataset, who)
+        return _result(explore.samples(database_path(), body.spec(), unit_tables, sources))
 
     @router.post("/query.csv", dependencies=list(export))
-    def query_csv(body: QueryIn) -> Response:
+    def query_csv(body: QueryIn, who: DataAccess = caller) -> Response:
         """The query result as CSV (needs research:export)."""
-        result = explore.run_query(database_path(), body.spec(), unit_tables)
+        _allowed(body.dataset, who)
+        result = explore.run_query(database_path(), body.spec(), unit_tables, sources)
         out = io.StringIO()
         writer = csv.writer(out)
         writer.writerow([column.label for column in result.columns])
