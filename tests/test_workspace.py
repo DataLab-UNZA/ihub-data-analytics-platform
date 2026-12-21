@@ -1,5 +1,6 @@
 """Saved charts and dashboards: permissions, ownership, visibility and validation."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 from ihub.api.app import create_app
 from ihub.auth.errors import InvalidRequestError, NotFoundError, PermissionDeniedError
 from ihub.auth.rbac import Role
-from ihub.workspace.service import WorkspaceService
+from ihub.workspace.service import VIZ_TYPES, WorkspaceService
 from ihub.workspace.sqlite_store import SqliteWorkspaceStore
 from tests import store_backends
 from tests.auth_helpers import ADMIN, STAFF, Harness, make_harness
@@ -142,3 +143,11 @@ def test_workspace_api(clients) -> None:
     assert admin.get(f"/api/dashboards/{board_id}").json()["favourite"] is False
     assert member.delete(f"/api/dashboards/{board_id}").status_code == 403
     assert admin.delete(f"/api/dashboards/{board_id}").status_code == 204
+
+
+def test_saved_charts_accept_every_chart_type_the_web_app_offers() -> None:
+    """The API's list of chart types matches the chart gallery in web/src/lib/viz.js."""
+    viz_js = Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "viz.js"
+    source = viz_js.read_text(encoding="utf-8")
+    block = source.split("export const VIZ_TYPES = [", 1)[1].split("];", 1)[0]
+    assert set(re.findall(r"key: '([a-z_]+)'", block)) == VIZ_TYPES

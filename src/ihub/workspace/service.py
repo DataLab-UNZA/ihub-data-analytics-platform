@@ -30,6 +30,24 @@ VIZ_TYPES = frozenset(
         "combo",
         "scatter",
         "sunburst",
+        # More Apache ECharts types and variants (web/src/lib/viz.js keeps the same list)
+        "gauge",
+        "bar_horizontal",
+        "bar_stacked",
+        "bar_percent",
+        "pictorial_bar",
+        "polar_bar",
+        "radar",
+        "funnel",
+        "line_smooth",
+        "line_step",
+        "area_stacked",
+        "theme_river",
+        "donut",
+        "rose",
+        "tree",
+        "parallel",
+        "sankey",
     }
 )
 MAX_OPTIONS_BYTES = 20_000

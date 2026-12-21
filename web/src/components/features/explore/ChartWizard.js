@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Collapse, InputNumber, Segmented, Select, Spin, Tag, Tooltip } from 'antd';
-import { DeleteOutlined, DownloadOutlined, LockOutlined, PlusOutlined, SaveOutlined, ToolOutlined } from '@ant-design/icons';
+import { Alert, Collapse, InputNumber, Modal, Segmented, Select, Spin, Tag, Tooltip } from 'antd';
+import { AppstoreAddOutlined, DeleteOutlined, DownloadOutlined, LockOutlined, PlusOutlined, SaveOutlined, ToolOutlined } from '@ant-design/icons';
 import ChartView, { ResultTable } from '@/components/charts/ChartView';
 import Button from '@/components/ui/Button';
 import {
@@ -15,6 +15,7 @@ import {
   patternByKey,
   startState,
   stateFromSpec,
+  withViz,
 } from '@/lib/chart-builder';
 import { takeaways } from '@/lib/guides';
 import { DEFAULT_OPTIONS, VIZ_TYPES, requirementProblem, suggestedHeight } from '@/lib/viz';
@@ -261,12 +262,58 @@ function ExplainPanel({ viz, result }) {
   );
 }
 
+/**
+ * Every chart type, grouped, as cards. Any type can be picked: one the chart cannot draw yet
+ * says what to add, and the chart area repeats it.
+ */
+function ChartGallery({ open, onClose, viz, result, onViz }) {
+  const groups = [...new Set(VIZ_TYPES.map((v) => v.group))];
+  return (
+    <Modal title="All chart types" open={open} onCancel={onClose} footer={null} width={820}>
+      {groups.map((group) => (
+        <section key={group} className="chart-gallery__group" aria-label={group}>
+          <h3 className="wizard-label">{group}</h3>
+          <div className="viz-gallery" role="radiogroup" aria-label={group}>
+            {VIZ_TYPES.filter((v) => v.group === group).map((v) => {
+              const problem = result ? requirementProblem(v.key, result) : null;
+              return (
+                <button
+                  key={v.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={viz === v.key}
+                  className={`viz-gallery__item${viz === v.key ? ' viz-gallery__item--active' : ''}`}
+                  onClick={() => {
+                    onViz(v.key);
+                    onClose();
+                  }}
+                >
+                  <span className="viz-gallery__icon" aria-hidden>
+                    {VIZ_ICONS[v.key]}
+                  </span>
+                  <strong>{v.label}</strong>
+                  <small>{v.hint}</small>
+                  {problem && <small className="chart-gallery__needs">Needs more: {problem}</small>}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </Modal>
+  );
+}
+
 /** Step 4: the chart, its type, the table, the explanation and what to do with it. */
 function ResultStep({ state, spec, result, loading, error, dataset, dashboards, user, onViz }) {
   const [view, setView] = useState('chart');
   const [saveOpen, setSaveOpen] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const pattern = patternByKey(state.pattern);
-  const choices = VIZ_TYPES.filter((v) => !pattern.vizChoices || pattern.vizChoices.includes(v.key));
+  // The pattern's suggestions (every type when building from scratch, which the gallery also
+  // offers), plus the chosen type if it came from the gallery.
+  const suggested = pattern.vizChoices ?? ['bar', 'line', 'area', 'pie', 'table'];
+  const choices = VIZ_TYPES.filter((v) => suggested.includes(v.key) || v.key === state.viz);
   const canSave = user ? user.permissions?.includes('reports:manage') : true;
   const canExport = user ? user.permissions?.includes('research:export') : true;
   const options = { ...DEFAULT_OPTIONS, stacked: Boolean(state.slots.split) && state.pattern === 'compare' };
@@ -284,13 +331,12 @@ function ResultStep({ state, spec, result, loading, error, dataset, dashboards, 
         {choices.map((v) => {
           const problem = result ? requirementProblem(v.key, result) : null;
           return (
-            <Tooltip key={v.key} title={problem || v.hint}>
+            <Tooltip key={v.key} title={problem ? `${v.hint}. Needs more: ${problem}` : v.hint}>
               <button
                 type="button"
                 role="radio"
                 aria-checked={state.viz === v.key}
-                className={`wizard-viz__item${state.viz === v.key ? ' is-selected' : ''}`}
-                disabled={Boolean(problem)}
+                className={`wizard-viz__item${state.viz === v.key ? ' is-selected' : ''}${problem ? ' needs-more' : ''}`}
                 onClick={() => onViz(v.key)}
               >
                 <span aria-hidden>{VIZ_ICONS[v.key]}</span> {v.label}
@@ -298,6 +344,9 @@ function ResultStep({ state, spec, result, loading, error, dataset, dashboards, 
             </Tooltip>
           );
         })}
+        <button type="button" className="wizard-viz__item wizard-viz__all" onClick={() => setGalleryOpen(true)}>
+          <AppstoreAddOutlined aria-hidden /> All chart types ({VIZ_TYPES.length})
+        </button>
         <Segmented className="wizard-view" value={view} onChange={setView} options={[{ value: 'chart', label: 'Chart' }, { value: 'table', label: 'Table' }, { value: 'both', label: 'Both' }]} />
       </div>
 
@@ -346,6 +395,8 @@ function ResultStep({ state, spec, result, loading, error, dataset, dashboards, 
           ]}
         />
       )}
+
+      <ChartGallery open={galleryOpen} onClose={() => setGalleryOpen(false)} viz={state.viz} result={result} onViz={onViz} />
 
       <SaveChartModal
         open={saveOpen}
@@ -443,7 +494,7 @@ export default function ChartWizard({ modules, datasets, dashboards, start, user
             dataset={dataset}
             dashboards={dashboards}
             user={user}
-            onViz={(viz) => update({ viz })}
+            onViz={(viz) => setState((current) => withViz(current, viz))}
           />
         )}
       </div>
