@@ -221,7 +221,7 @@ services:
       postgres: { condition: service_healthy }
 
   certbot:
-    image: certbot/certbot:v5.3.1
+    image: certbot/certbot:v5.12.1
     profiles: [jobs]
     mem_limit: 256m
     cpus: 0.5
