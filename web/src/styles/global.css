@@ -3465,6 +3465,11 @@ a.bar-list__label {
 }
 .wizard-viz__item.is-selected { border-color: var(--primary); color: var(--primary); background: var(--accent-tint); }
 .wizard-viz__item:disabled { cursor: not-allowed; opacity: 0.45; }
+.wizard-viz__item.needs-more { border-style: dashed; }
+.wizard-viz__all { font-weight: 600; color: var(--primary); }
+.chart-gallery__group + .chart-gallery__group { margin-top: 16px; }
+.chart-gallery__needs { color: var(--warning, #b26a00) !important; }
+
 .wizard-view { margin-left: auto; }
 .wizard-result { display: grid; gap: 12px; min-height: 360px; }
 .wizard-explain { margin-top: 12px; padding: 10px 14px; border-left: 3px solid var(--primary); background: var(--subtle); }

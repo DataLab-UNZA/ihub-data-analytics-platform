@@ -1,0 +1,187 @@
+# Deploy to Google Cloud Run (ADR-038, which brings back ADR-025's retired service). It runs
+# only by hand: Actions -> Deploy -> Run workflow, on main, then approve it in the `production`
+# environment. It never runs on a push, so a merge cannot take the service down unexpectedly.
+#
+# It builds the two images (the Next.js front end, and the research API with the newest data
+# release built in), pushes them to Artifact Registry, and deploys them as one service with two
+# containers (deploy/service.yaml). The private files (student extracts, Moodle logs, staff
+# roster) are never built into an image: Cloud Run mounts them read-only from the private
+# bucket GCP_PRIVATE_BUCKET. Authenticates with Workload Identity Federation: no keys are
+# stored anywhere. See docs/DEPLOYMENT_CLOUD_RUN.md.
+#
+# Settings (repository -> Settings -> Secrets and variables -> Actions), printed by
+# scripts/gcp_setup.sh: variables GCP_PROJECT_ID, GCP_REGION, GCP_WIF_PROVIDER, GCP_DEPLOY_SA,
+# GCP_RUNTIME_SA, GCP_PRIVATE_BUCKET (optional), and the sign-in settings listed in the
+# deploy step below.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit to deploy (leave empty for the latest main; use an older commit to roll back)"
+        required: false
+        type: string
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # keyless sign-in to Google Cloud
+
+env:
+  SERVICE: ihub-app
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      REF: ${{ inputs.ref || github.sha }}
+      REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/ihub
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+
+      - name: Download the newest data release
+        id: data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("data-"))] | sort_by(.createdAt) | last | .tagName // ""')"
+          if [ -n "$tag" ]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern ihub.duckdb --dir data
+            echo "Using data release $tag" >> "$GITHUB_STEP_SUMMARY"
+          else
+            tag="none"
+            echo "No data release yet: deploying without research data." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check that only public data goes into the image
+        # The API image copies data/. Only the research mart may be in it: private files go in
+        # the bucket, never in an image (ADR-038).
+        run: |
+          extra="$(find data -type f ! -name ihub.duckdb ! -name .gitkeep 2>/dev/null || true)"
+          if [ -n "$extra" ]; then
+            echo "Refusing to build: data/ holds more than ihub.duckdb." >&2
+            exit 1
+          fi
+
+      - name: Authenticate to Google Cloud (keyless)
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Build and push the images
+        run: |
+          gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+          docker build --file Dockerfile.api --tag "$REGISTRY/api:$REF" .
+          docker build --tag "$REGISTRY/web:$REF" web
+          docker push "$REGISTRY/api:$REF"
+          docker push "$REGISTRY/web:$REF"
+
+      - name: Deploy to Cloud Run
+        id: deploy
+        env:
+          RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
+          PRIVATE_BUCKET: ${{ vars.GCP_PRIVATE_BUCKET }}
+          DATA_TAG: ${{ steps.data.outputs.tag }}
+          IHUB_AUTH_SECRET: ${{ secrets.IHUB_AUTH_SECRET }}
+          IHUB_GOOGLE_CLIENT_SECRET: ${{ secrets.IHUB_GOOGLE_CLIENT_SECRET }}
+          IHUB_SMTP_PASSWORD: ${{ secrets.IHUB_SMTP_PASSWORD }}
+          IHUB_GOOGLE_CLIENT_ID: ${{ vars.IHUB_GOOGLE_CLIENT_ID }}
+          IHUB_PUBLIC_URL: ${{ vars.IHUB_PUBLIC_URL }}
+          IHUB_ALLOWED_EMAIL_DOMAIN: ${{ vars.IHUB_ALLOWED_EMAIL_DOMAIN }}
+          IHUB_BOOTSTRAP_ADMINS: ${{ vars.IHUB_BOOTSTRAP_ADMINS }}
+          IHUB_SMTP_HOST: ${{ vars.IHUB_SMTP_HOST }}
+          IHUB_SMTP_PORT: ${{ vars.IHUB_SMTP_PORT }}
+          IHUB_SMTP_USERNAME: ${{ vars.IHUB_SMTP_USERNAME }}
+          IHUB_SMTP_FROM: ${{ vars.IHUB_SMTP_FROM }}
+          IHUB_SMTP_SSL: ${{ vars.IHUB_SMTP_SSL }}
+        run: |
+          SHORT_REF="$(echo "$REF" | cut -c1-12)"
+          API_IMAGE="$REGISTRY/api:$REF"
+          WEB_IMAGE="$REGISTRY/web:$REF"
+          # The team's admins, as before ADR-025, plus any in the IHUB_BOOTSTRAP_ADMINS variable.
+          IHUB_BOOTSTRAP_ADMINS="bruce.mainza@cs.unza.zm,mainzabruce06@gmail.com,chilandu.phiri@cs.unza.zm${IHUB_BOOTSTRAP_ADMINS:+,$IHUB_BOOTSTRAP_ADMINS}"
+          if [ -z "$IHUB_PUBLIC_URL" ]; then
+            urls="$(gcloud run services describe "$SERVICE" --region "${{ vars.GCP_REGION }}" \
+              --format='json(metadata.annotations)' 2>/dev/null \
+              | jq -r '.metadata.annotations["run.googleapis.com/urls"] // "[]" | fromjson | .[]' || true)"
+            IHUB_PUBLIC_URL="$(echo "$urls" | grep -E -- '-[0-9]+\.[a-z0-9-]+\.run\.app$' | head -1)"
+            if [ -z "$IHUB_PUBLIC_URL" ]; then
+              IHUB_PUBLIC_URL="$(gcloud run services describe "$SERVICE" --region "${{ vars.GCP_REGION }}" \
+                --format='value(status.url)' 2>/dev/null || true)"
+            fi
+            echo "Sign-in address: $IHUB_PUBLIC_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # One env entry per value that is set. jq quotes each value as a JSON string, which is
+          # also valid YAML, so quotes or backslashes in a password cannot break the file.
+          API_AUTH_ENV=""
+          for name in IHUB_AUTH_SECRET IHUB_GOOGLE_CLIENT_ID IHUB_GOOGLE_CLIENT_SECRET IHUB_PUBLIC_URL \
+            IHUB_ALLOWED_EMAIL_DOMAIN IHUB_BOOTSTRAP_ADMINS IHUB_SMTP_HOST IHUB_SMTP_PORT \
+            IHUB_SMTP_USERNAME IHUB_SMTP_PASSWORD IHUB_SMTP_FROM IHUB_SMTP_SSL; do
+            value="${!name}"
+            [ -n "$value" ] || continue
+            API_AUTH_ENV+="            - name: $name"$'\n'
+            API_AUTH_ENV+="              value: $(jq -Rn --arg v "$value" '$v')"$'\n'
+          done
+          # The private bucket, mounted read-only at /private, when one is set (ADR-038).
+          PRIVATE_MOUNT=""
+          PRIVATE_VOLUME=""
+          if [ -n "$PRIVATE_BUCKET" ]; then
+            PRIVATE_MOUNT="          volumeMounts:"$'\n'
+            PRIVATE_MOUNT+="            - name: private"$'\n'
+            PRIVATE_MOUNT+="              mountPath: /private"$'\n'
+            PRIVATE_MOUNT+="              readOnly: true"$'\n'
+            PRIVATE_VOLUME="      volumes:"$'\n'
+            PRIVATE_VOLUME+="        - name: private"$'\n'
+            PRIVATE_VOLUME+="          csi:"$'\n'
+            PRIVATE_VOLUME+="            driver: gcsfuse.run.googleapis.com"$'\n'
+            PRIVATE_VOLUME+="            readOnly: true"$'\n'
+            PRIVATE_VOLUME+="            volumeAttributes:"$'\n'
+            PRIVATE_VOLUME+="              bucketName: $(jq -Rn --arg v "$PRIVATE_BUCKET" '$v')"$'\n'
+            # Folders uploaded with `gcloud storage cp -r` exist only as name prefixes.
+            PRIVATE_VOLUME+="              mountOptions: implicit-dirs"$'\n'
+            echo "Private files from the bucket \`$PRIVATE_BUCKET\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No GCP_PRIVATE_BUCKET: the student and Moodle pages will show no data." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          export SERVICE REF SHORT_REF RUNTIME_SA DATA_TAG API_IMAGE WEB_IMAGE API_AUTH_ENV \
+            PRIVATE_MOUNT PRIVATE_VOLUME
+          # Single quotes on purpose: envsubst replaces only the variables listed here.
+          # The rendered file holds secrets: it stays in the runner's temporary folder and is
+          # never printed or uploaded.
+          # shellcheck disable=SC2016
+          envsubst '${SERVICE} ${REF} ${SHORT_REF} ${DATA_TAG} ${RUNTIME_SA} ${API_IMAGE} ${WEB_IMAGE} ${API_AUTH_ENV} ${PRIVATE_MOUNT} ${PRIVATE_VOLUME}' \
+            < deploy/service.yaml > "$RUNNER_TEMP/service.yaml"
+          gcloud run services replace "$RUNNER_TEMP/service.yaml" --region "${{ vars.GCP_REGION }}" --quiet
+          url="$(gcloud run services describe "$SERVICE" --region "${{ vars.GCP_REGION }}" --format='value(status.url)')"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Check the app responds
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            if curl -fsS "$URL/health/ready" && curl -fsSL -o /dev/null "$URL/overview"; then
+              echo; echo "Live at $URL" >> "$GITHUB_STEP_SUMMARY"
+              echo "Commit \`$REF\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "The app did not respond to the health check." >&2
+          exit 1

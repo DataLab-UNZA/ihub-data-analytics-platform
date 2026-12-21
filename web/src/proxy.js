@@ -26,7 +26,7 @@ import {
  * open and the sign-in screens send visitors to the overview.
  */
 const SIGN_IN_PAGES = ['/login', '/verify-code', '/verify-app-code'];
-const PUBLIC_PREFIXES = ['/auth/', '/healthz', '/foundations'];
+const PUBLIC_PREFIXES = ['/auth/', '/healthz', '/health/ready', '/foundations'];
 const API_URL = (process.env.IHUB_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
 const REFRESH_MARGIN_SECONDS = 30;
 

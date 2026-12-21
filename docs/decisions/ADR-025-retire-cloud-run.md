@@ -1,6 +1,6 @@
 # ADR-025: Retire Google Cloud Run; the virtual machine is the only host
 
-- **Status:** Proposed
+- **Status:** Proposed; amended by [ADR-038](ADR-038-cloud-run-alongside-the-vm-with-private-data.md), which brings Cloud Run back beside the VM
 - **Date:** December 14, 2026
 - **Decided by:** Bruce Mainza, for review by Lighton Phiri
 - **Supersedes:** [ADR-002](ADR-002-hosting.md) (hosting on Cloud Run); decision 8 of [ADR-023](ADR-023-hosting-on-a-virtual-machine.md), kept by [ADR-024](ADR-024-containers-and-postgresql-on-the-vm.md) (Cloud Run deployed by hand)

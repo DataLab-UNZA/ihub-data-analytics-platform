@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 import {
   PATTERNS,
   buildSpec,
   builderHref,
   columnsForSlot,
+  isKnownViz,
   missingChoice,
   patternForSpec,
   resultToCsv,
   specFromParam,
   startState,
   stateFromSpec,
+  withViz,
 } from '../src/lib/chart-builder.js';
 
 const moodle = {
@@ -123,4 +126,34 @@ test('View data downloads CSV with hidden cells blank and formulas neutralised',
     rows: [['CSC 1000', 8], ['=cmd()', null], ['A, "B"', 5]],
   });
   assert.equal(csv, 'Course,Active learners\nCSC 1000,8\n\'=cmd(),\n"A, ""B""",5\n');
+});
+
+test('the page the builder links to is in the checkout', () => {
+  // An unanchored build/ rule in .gitignore once kept this page out of git, so every link to it gave a 404.
+  const path = new URL(builderHref({ dataset: 'x', metrics: ['y'] }), 'http://host').pathname;
+  assert.equal(path, '/explore/build');
+  assert.ok(existsSync(new URL('../src/app/(app)/explore/build/page.js', import.meta.url)));
+});
+
+test('any chart type can be picked: one the pattern lacks moves to "Build from scratch"', () => {
+  const state = { ...startState(moodle, 'compare'), slots: { x: 'course', split: 'kind' } };
+  assert.equal(withViz(state, 'bar_horizontal').pattern, 'compare');
+  const sankey = withViz(state, 'sankey');
+  assert.equal(sankey.pattern, 'scratch');
+  assert.equal(sankey.viz, 'sankey');
+  assert.deepEqual(sankey.slots, { x: 'course', split: 'kind' });
+  assert.deepEqual(buildSpec(sankey, moodle).groupby, ['course', 'kind']);
+  assert.equal(withViz(state, 'not_a_chart'), state);
+  // Every pattern offers only chart types that exist.
+  PATTERNS.forEach((p) => (p.vizChoices ?? []).forEach((viz) => assert.ok(isKnownViz(viz), `${p.key}: ${viz}`)));
+});
+
+test('a saved chart of any type reopens with its type', () => {
+  const spec = { dataset: 'moodle_activity', metrics: ['learners', 'events'], groupby: ['course'] };
+  const scatter = stateFromSpec(spec, 'scatter', moodle);
+  assert.equal(scatter.pattern, 'scratch');
+  assert.equal(scatter.viz, 'scatter');
+  assert.equal(stateFromSpec({ ...spec, groupby: ['kind'] }, 'rose', moodle).pattern, 'share');
+  assert.equal(stateFromSpec({ ...spec, groupby: ['course', 'kind'] }, 'sankey', moodle).pattern, 'two_way');
+  assert.equal(stateFromSpec(spec, 'nonsense', moodle).viz, 'bar');
 });

@@ -5,6 +5,7 @@
  *
  * Kept free of `@/` imports so `node --test` can load it.
  */
+import { VIZ_TYPES } from './viz.js';
 
 /** Columns that are points in time, so they suit a trend (beyond any column of type `year`). */
 const TIME_COLUMNS = new Set(['year', 'decade', 'academic_year', 'month', 'week', 'weekday', 'hour']);
@@ -22,7 +23,7 @@ export const PATTERNS = Object.freeze([
     label: 'Trend over time',
     hint: 'How something changes from one period to the next',
     viz: 'line',
-    vizChoices: ['line', 'bar', 'area'],
+    vizChoices: ['line', 'line_smooth', 'line_step', 'area', 'area_stacked', 'bar', 'bar_stacked', 'combo', 'theme_river'],
     slots: [
       { key: 'x', label: 'Over', kind: SLOT_KINDS.time, required: true },
       { key: 'split', label: 'One line for each (optional)', kind: SLOT_KINDS.category, required: false },
@@ -34,7 +35,7 @@ export const PATTERNS = Object.freeze([
     label: 'Compare groups',
     hint: 'Which group has the most, side by side',
     viz: 'bar',
-    vizChoices: ['bar', 'table'],
+    vizChoices: ['bar', 'bar_horizontal', 'bar_stacked', 'bar_percent', 'pictorial_bar', 'polar_bar', 'radar', 'line', 'table'],
     slots: [
       { key: 'x', label: 'Group by', kind: SLOT_KINDS.any, required: true },
       { key: 'split', label: 'Split each bar by (optional)', kind: SLOT_KINDS.category, required: false },
@@ -46,7 +47,7 @@ export const PATTERNS = Object.freeze([
     label: 'Share of a whole',
     hint: 'How a total divides into parts',
     viz: 'pie',
-    vizChoices: ['pie', 'treemap', 'bar'],
+    vizChoices: ['pie', 'donut', 'rose', 'funnel', 'treemap', 'sunburst', 'bar'],
     slots: [{ key: 'x', label: 'Divided by', kind: SLOT_KINDS.any, required: true }],
     maxMetrics: 1,
   },
@@ -55,7 +56,7 @@ export const PATTERNS = Object.freeze([
     label: 'Two-way breakdown',
     hint: 'One measure across two things at once, as a heatmap',
     viz: 'heatmap',
-    vizChoices: ['heatmap', 'bar', 'table'],
+    vizChoices: ['heatmap', 'sankey', 'bar_stacked', 'sunburst', 'tree', 'table'],
     slots: [
       { key: 'x', label: 'Across', kind: SLOT_KINDS.any, required: true },
       { key: 'split', label: 'And down', kind: SLOT_KINDS.any, required: true },
@@ -67,7 +68,7 @@ export const PATTERNS = Object.freeze([
     label: 'Top N',
     hint: 'The largest few groups, ranked',
     viz: 'bar',
-    vizChoices: ['bar', 'table'],
+    vizChoices: ['bar', 'bar_horizontal', 'funnel', 'pictorial_bar', 'polar_bar', 'table'],
     slots: [{ key: 'x', label: 'Rank', kind: SLOT_KINDS.any, required: true }],
     maxMetrics: 1,
     topN: true,
@@ -77,7 +78,7 @@ export const PATTERNS = Object.freeze([
     label: 'Headline number',
     hint: 'One figure for the whole selection',
     viz: 'big_number',
-    vizChoices: ['big_number', 'table'],
+    vizChoices: ['big_number', 'gauge', 'table'],
     slots: [],
     maxMetrics: 1,
   },
@@ -205,18 +206,39 @@ export function buildSpec(state, dataset) {
 /** The pattern that best describes a saved query, so "Change this chart" opens on it. */
 export function patternForSpec(spec, viz, dataset) {
   const groupby = spec.groupby ?? [];
+  const suits = (key) => patternByKey(key).vizChoices.includes(viz);
   if (!groupby.length) return 'headline';
-  if (viz === 'heatmap' && groupby.length === 2) return 'two_way';
-  if ((viz === 'pie' || viz === 'treemap') && groupby.length === 1) return 'share';
+  if (groupby.length === 2 && ['heatmap', 'sankey', 'tree'].includes(viz)) return 'two_way';
+  if (groupby.length === 1 && ['pie', 'donut', 'rose', 'funnel', 'treemap'].includes(viz)) return 'share';
   const first = dataset?.columns?.find((column) => column.name === groupby[0]);
-  if (first && isTime(first) && groupby.length <= 2) return 'trend';
-  if (groupby.length <= 2) return 'compare';
+  if (first && isTime(first) && groupby.length <= 2 && (suits('trend') || viz === 'line')) return 'trend';
+  if (groupby.length <= 2 && suits('compare')) return 'compare';
   return 'scratch';
+}
+
+/** Whether a chart type exists (a link may carry any text). */
+export function isKnownViz(viz) {
+  return VIZ_TYPES.some((type) => type.key === viz);
+}
+
+/**
+ * The state after a person picks a chart type. A type the current pattern does not offer
+ * moves the builder to "Build from scratch", which offers every type, keeping the choices
+ * made so far (the slots share their keys).
+ */
+export function withViz(state, viz) {
+  if (!isKnownViz(viz)) return state;
+  const pattern = patternByKey(state.pattern);
+  if (!pattern.vizChoices || pattern.vizChoices.includes(viz)) return { ...state, viz };
+  const scratch = patternByKey('scratch');
+  return { ...state, viz, pattern: scratch.key, metrics: (state.metrics ?? []).slice(0, scratch.maxMetrics) };
 }
 
 /** The builder's state for a query from elsewhere (a page's chart, or a guide). */
 export function stateFromSpec(spec, viz, dataset) {
-  const patternKey = patternForSpec(spec, viz, dataset);
+  let patternKey = patternForSpec(spec, viz, dataset);
+  // A known type the pattern does not offer opens in "Build from scratch", keeping the type.
+  if (isKnownViz(viz) && !(patternByKey(patternKey).vizChoices ?? [viz]).includes(viz)) patternKey = 'scratch';
   const pattern = patternByKey(patternKey);
   const slots = {};
   (spec.groupby ?? []).forEach((name, index) => {
@@ -227,7 +249,7 @@ export function stateFromSpec(spec, viz, dataset) {
   return {
     dataset: spec.dataset,
     pattern: patternKey,
-    viz: !choices || choices.includes(viz) ? viz : pattern.viz,
+    viz: isKnownViz(viz) && (!choices || choices.includes(viz)) ? viz : pattern.viz,
     metrics: (spec.metrics ?? []).filter((m) => typeof m === 'string').slice(0, pattern.maxMetrics),
     slots,
     filters: (spec.filters ?? [])
