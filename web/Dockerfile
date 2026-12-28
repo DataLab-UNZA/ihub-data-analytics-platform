@@ -6,7 +6,7 @@
 # Node.js 24, the long-term release (20 is past its end of life and no longer gets fixes), pinned
 # by digest so every build starts from the same bytes; Dependabot moves the digest when the image
 # is rebuilt with fixes (.github/dependabot.yml).
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS base
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS base
 
 # 1. Install dependencies exactly as locked.
 FROM base AS deps
